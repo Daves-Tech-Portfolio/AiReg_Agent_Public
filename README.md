@@ -1,0 +1,25 @@
+# AI Regulatory Research Agent
+
+[Try the live Agent](https://airegresearchagent.vercel.app/) · [Browse official sources](https://airegragsystem.vercel.app/) · [System architecture](https://airegragsystem.vercel.app/how-it-works)
+
+The Agent helps someone understand which AI regulations and guidance to read for a product or activity. It turns a scenario into a cited research brief with a plain-language summary, relevant passages, links to the issuing authority, and open questions. The chat can ask for clarification and export a brief to PDF.
+
+## How it works
+
+FastAPI validates the scenario and starts a bounded LangGraph workflow. A checkpoint lets the same run resume after clarification. A read-only tool sends scoped queries to the Index, using hybrid keyword and vector retrieval by default. The Agent pins a run to its first evidence release and checks citation references before presenting the brief. If a product URL is provided, the Agent treats the extracted product context as untrusted input. Regulatory findings depend on the Index evidence.
+
+The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_Public) owns publication and retrieval. The [Evaluation Harness](https://github.com/Daves-Tech-Portfolio/AiReg_Evals_Public) checks workflow behaviour and evidence grounding. See the [Agent architecture](docs/architecture.md), [PDF dependency licences](docs/pdf-export-licenses.txt), and [source notices](SOURCE-NOTICES.md).
+
+## Run locally
+
+Use Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync --locked
+uv run --locked python -m unittest discover -s tests -v
+uv run --locked uvicorn app:app --host 127.0.0.1 --port 3000
+```
+
+Open [the local Agent](http://127.0.0.1:3000/) and choose a recorded example to try the interface. PDF export is available after a live chat returns a brief. Use the [local workflow examples](docs/operations.md#local-workflow-examples) to run the graph against fixture evidence from the CLI. The CI workflow adds disposable PostgreSQL for checkpoint and public admission tests. The live site connects the graph to the deployed Index and a model service.
+
+The brief identifies sources worth reading and questions to investigate. Confirm applicability with qualified counsel.

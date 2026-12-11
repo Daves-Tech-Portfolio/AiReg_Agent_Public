@@ -1,0 +1,162 @@
+[
+  {
+    "scenario": {
+      "question": "What AI literacy obligation should an EU provider check on 2 February 2025?",
+      "jurisdiction": "EU",
+      "asOf": "2025-02-02",
+      "initialRole": null,
+      "resumedRole": "provider"
+    },
+    "stages": [
+      {
+        "sequence": 1,
+        "type": "scope",
+        "label": "Scope the historical research"
+      },
+      {
+        "sequence": 2,
+        "type": "clarification",
+        "label": "Pause for the organisation’s role",
+        "prompt": "Is the organisation a provider, a deployer, or is its role unknown?",
+        "recordedAnswer": "provider"
+      },
+      {
+        "sequence": 3,
+        "type": "resume",
+        "label": "Resume from the saved checkpoint"
+      },
+      {
+        "sequence": 4,
+        "type": "brief",
+        "label": "Inspect the cited findings"
+      }
+    ],
+    "brief": {
+      "status": "completed",
+      "overview": "For the organisation that reported it supplies the system, start with the people who operate it on its behalf. Article 4 helps frame what to check about their training and working context. Article 113(a) answers a different part of the same question: when to look at the Chapter I requirement in the cited edition.",
+      "claims": [
+        {
+          "text": "Providers and deployers must take measures, to their best extent, to ensure sufficient AI literacy among staff and others who use or operate AI systems on their behalf. They must consider knowledge, experience, education, training, the context of use and the people or groups on whom the systems are to be used.",
+          "nextStep": "List who operates the system on the organisation’s behalf and compare their training and instructions with what they do in practice.",
+          "citations": [
+            {
+              "provision": "art_4",
+              "version": "32024R1689-oj-en-2024-07-12",
+              "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng#art_4",
+              "quote": "Providers and deployers of AI systems shall take measures to ensure, to their best extent, a sufficient level of AI literacy of their staff and other persons dealing with the operation and use of AI systems on their behalf, taking into account their technical knowledge, experience, education and training and the context the AI systems are to be used in, and considering the persons or groups of persons on whom the AI systems are to be used."
+            }
+          ]
+        },
+        {
+          "text": "Article 4 is in Chapter I. In the original Official Journal edition, Article 113(a) makes Chapter I applicable from 2 February 2025.",
+          "nextStep": "Before using that date for a decision, confirm which edition applies to the activity and whether a later change affects it.",
+          "citations": [
+            {
+              "provision": "art_4",
+              "version": "32024R1689-oj-en-2024-07-12",
+              "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng#art_4"
+            },
+            {
+              "provision": "art_113/a",
+              "version": "32024R1689-oj-en-2024-07-12",
+              "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng#art_113"
+            }
+          ]
+        }
+      ],
+      "assumptions": [
+        "The organisation’s provider role was supplied during clarification."
+      ],
+      "openIssues": [
+        "Present-day applicability and later amendments are outside this replay."
+      ]
+    },
+    "id": "literacy",
+    "title": "AI literacy for suppliers",
+    "label": "Recorded success",
+    "live": false
+  },
+  {
+    "id": "mixed",
+    "title": "When the evidence only goes so far",
+    "label": "Recorded partial result",
+    "live": false,
+    "scenario": {
+      "question": "What AI literacy measures should an EU deployer look at, and what does Article 113(c) say about timing?",
+      "jurisdiction": "EU",
+      "asOf": "2025-02-02",
+      "initialRole": "deployer"
+    },
+    "stages": [
+      {
+        "label": "Scope the literacy and timing questions",
+        "type": "scope"
+      },
+      {
+        "label": "Retrieve the official AI literacy provision",
+        "type": "evidence"
+      },
+      {
+        "label": "Keep the unsupported timing question open",
+        "type": "coverage"
+      },
+      {
+        "label": "Inspect the partial brief",
+        "type": "brief"
+      }
+    ],
+    "brief": {
+      "stopReason": "unsupported_article_113_scope",
+      "overview": "The literacy provision gives the organisation a place to start: review what the people operating the system need to know for their work. The requested timing clause stays open, so treat the training review and the legal deadline as separate checks.",
+      "assumptions": [
+        "The brief covers selected official provisions and the editions identified by its citations.",
+        "The research used the requested date 2025-02-02.",
+        "The brief addresses the listed research questions within the selected evidence coverage."
+      ],
+      "openIssues": [
+        "The requested Article 113 clause is outside the supported timing scope."
+      ],
+      "navigation": {
+        "contract": "agent.navigation.v1",
+        "mode": "model",
+        "findings": [
+          {
+            "goalId": "literacy",
+            "commentary": "Since the organisation operates as a deployer of AI systems as of 2025-02-02, it may need to ensure its staff and any individuals acting on its behalf have adequate AI literacy. This includes considering their technical background and the operational context of the AI systems, as well as the characteristics of the users or affected groups. Such measures could be relevant to effectively managing AI deployment and use risks, though this does not establish a legal obligation by itself.",
+            "factRefs": [
+              "organisation_role"
+            ],
+            "evidenceRefs": [
+              0
+            ],
+            "sources": [
+              {
+                "quote": "Providers and deployers of AI systems shall take measures to ensure, to their best extent, a sufficient level of AI literacy of their staff and other persons dealing with the operation and use of AI systems on their behalf, taking into account their technical knowledge, experience, education and training and the context the AI systems are to be used in, and considering the persons or groups of persons on whom the AI systems are to be used.",
+                "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng#art_4",
+                "provision": "art_4",
+                "edition": "32024R1689-oj-en-2024-07-12"
+              }
+            ],
+            "nextStep": "Check whether training and instructions match the people operating the system."
+          }
+        ],
+        "gaps": [
+          {
+            "goalId": "article_113_scope",
+            "reason": "unsupported_article_113_scope",
+            "nextStep": "Read the requested clause in the edition relevant to your date and ask counsel which timetable applies.",
+            "readingLeads": [
+              {
+                "provision": "art_113",
+                "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng#art_113"
+              }
+            ]
+          }
+        ],
+        "limits": "This brief identifies relevant reading and questions for review. Confirm applicability with qualified legal counsel before relying on it for a compliance or launch decision.",
+        "promptVersion": "agent.navigation.prompt.v2"
+      },
+      "status": "partial"
+    }
+  }
+]

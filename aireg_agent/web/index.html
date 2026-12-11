@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore the regulatory exposure of your product or activity and find official sources to review.">
+  <title>AI Regulatory Research Agent</title>
+  <link rel="stylesheet" href="/assets/agent.css">
+  <script type="module" src="/assets/agent.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to research</a>
+  <header class="top">
+    <nav class="wrap nav" aria-label="Applications">
+      <a class="wordmark" href="/" aria-label="Regulatory Research Agent chat"><span>Regulatory Research <strong>Agent</strong></span></a>
+      <a href="https://airegragsystem.vercel.app/">Source Index</a>
+    </nav>
+  </header>
+  <main class="wrap" id="main">
+    <section class="intro" aria-labelledby="title">
+
+      <h1 id="title">Check your<br class="desktop"> regulatory exposure.</h1>
+      <p class="intro-copy">Ask about AI regulations and get a research brief grounded in official sources.</p>
+      <section class="card research" id="research" aria-labelledby="research-title" hidden>
+        <div class="heading">
+          <h2 id="research-title" tabindex="-1">Where to start</h2>
+          <p class="tag" id="mode">Recorded example</p>
+        </div>
+        <div id="conversation-history"></div>
+        <div id="conversation-turns" role="log" aria-label="Conversation"></div>
+        <p id="result-status" role="status" class="muted"></p>
+        <div id="result"></div>
+      </section>
+      <form id="scenario" class="composer">
+        <label class="sr-only" for="question">Your regulatory question</label>
+        <div class="chat-bar">
+          <textarea id="question" rows="2" maxlength="600" placeholder="Describe what your AI does, who uses it, and where it will operate." aria-describedby="session-note thread-note"></textarea>
+          <button class="primary send" id="preview" type="submit">Send</button>
+        </div>
+        <fieldset class="retrieval-method" id="retrieval-method" aria-describedby="retrieval-note" disabled>
+          <legend>Search type</legend>
+          <label><input type="radio" name="retrieval_mode" value="hybrid" checked> Hybrid search <span>Keywords + meaning</span></label>
+          <label><input type="radio" name="retrieval_mode" value="lexical"> Keyword search</label>
+        </fieldset>
+        <p id="retrieval-note" class="small" role="status"></p>
+        <button type="button" class="chip" id="reset-search" hidden>New chat</button>
+        <div class="starters" aria-label="Suggested questions">
+          <button type="button" class="chip" data-question="finance">A finance app in the UK</button>
+          <button type="button" class="chip" data-question="hiring">AI in hiring</button>
+          <button type="button" class="chip" data-question="support">An AI support assistant</button>
+        </div>
+        <p class="session-note" id="thread-note" role="status" hidden></p>
+        <p class="session-note" id="session-note" tabindex="-1" role="status">Checking live research access…</p>
+        <details id="recorded-examples" hidden>
+          <summary>See recorded research examples</summary>
+          <div class="starters">
+            <button type="button" class="chip" data-starter="literacy">AI literacy brief</button>
+            <button type="button" class="chip" data-starter="mixed">AI literacy with an open timing question</button>
+          </div>
+        </details>
+        <details id="product-link" class="research-context" hidden>
+          <summary>Add a product link</summary>
+          <label for="product-url">Public product or service page</label>
+          <input id="product-url" type="url" maxlength="1000" placeholder="https://example.com/product" aria-describedby="product-link-note">
+          <p class="small" id="product-link-note">Use a public HTTPS link without a sign-in or query string. You’ll review the details before research starts.</p>
+        </details>
+        <details id="research-context" class="research-context" hidden>
+          <summary>Research options</summary>
+          <div class="fields">
+            <div>
+              <label for="role">Organisation’s role</label>
+              <select id="role">
+                <option value="">Leave unspecified</option>
+                <option value="provider">We build or supply it</option>
+                <option value="deployer">We use it</option>
+                <option value="unknown">I’m not sure</option>
+              </select>
+            </div>
+            <div>
+              <label for="as-of">Historical date</label>
+              <input id="as-of" type="date">
+            </div>
+          </div>
+          <div id="market-context" hidden>
+            <label for="markets">Jurisdictions</label>
+            <input id="markets" maxlength="18" placeholder="UK, EU, US" aria-describedby="market-hint">
+            <p class="small" id="market-hint">Leave blank to use the markets in your question. Enter up to three codes, such as UK, EU, US. Use UK or GB for the United Kingdom. Other codes are SG, INTL, CN, JP, AE, AU, SA and IN.</p>
+          </div>
+          <label for="purpose">What the system does</label>
+          <input id="purpose" maxlength="400" placeholder="Suggests replies to support requests">
+          <label for="people">Who it affects</label>
+          <input id="people" maxlength="400" placeholder="Staff or customers">
+          <label for="location">Where it is used</label>
+          <input id="location" maxlength="400" placeholder="France">
+        </details>
+      </form>
+      <details id="tester-access" class="tester-access" hidden>
+        <summary>Tester access</summary>
+        <form id="sign-in" class="pass" hidden>
+          <label for="demo-pass">Demo pass</label>
+          <div class="pass-row">
+            <input id="demo-pass" type="password" required minlength="32" maxlength="256" autocomplete="off">
+            <button type="submit" class="secondary">Sign in</button>
+          </div>
+        </form>
+        <button type="button" id="sign-out" class="chip" hidden>Sign out</button>
+        <p id="access-status" role="status" class="small"></p>
+      </details>
+    </section>
+  </main>
+  <footer class="footer">
+    <div class="wrap footer-row">
+      <span>Research support. Confirm applicability with legal counsel.</span>
+      <a class="footer-guide" href="/how-it-works">How this system works</a>
+      <span class="brand-credit">Powered by  <strong>WrangleAI</strong></span>
+    </div>
+  </footer>
+</body>
+</html>
