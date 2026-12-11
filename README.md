@@ -14,6 +14,8 @@ The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_
 
 The [Agent decision records](docs/architecture.md) cover the bounded graph, evidence ownership, public access, and [request-based execution](docs/architecture.md#agt-adr-04--run-research-on-demand-with-bounded-concurrency). The live [AgenticAF design table](https://airegragsystem.vercel.app/how-it-works#design-controls) shows the system-wide decisions, controls, and limits.
 
+See [Data retention and PDF downloads](docs/data-retention.md) for what the demo stores and how run expiry and cleanup work.
+
 ## Run locally
 
 Use Python 3.12 and [uv](https://docs.astral.sh/uv/).

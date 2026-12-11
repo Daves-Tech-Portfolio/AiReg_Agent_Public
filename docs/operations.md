@@ -118,7 +118,7 @@ return their recorded response while the run is current. To recover an
 interrupted command, replay the original operation with the original
 idempotency key. A start reservation fixes its run ID before execution.
 Recovery resumes from the existing checkpoint. Expired briefs are excluded
-from replay, and request-time cleanup prunes their checkpoints and results.
+from replay, and request-time cleanup prunes their checkpoints and results. See [data retention](data-retention.md) for the browser session lifetime and the distinction between expiry and physical deletion.
 
 Set `AIREG_AGENT_AUTHORIZED_CALLERS` to a comma-separated list of lowercase
 SHA-256 digests of secure caller Bearer tokens. Hosted and paid API modes
