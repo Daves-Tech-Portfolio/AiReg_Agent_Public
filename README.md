@@ -1,6 +1,6 @@
 # AI Regulatory Research Agent
 
-[Try the live Agent](https://airegresearchagent.vercel.app/) · [Browse official sources](https://airegragsystem.vercel.app/) · [System architecture](https://airegragsystem.vercel.app/how-it-works)
+[Try the live Agent](https://airegresearchagent.vercel.app/) · [Browse official sources](https://airegragsystem.vercel.app/) · [How this system works](https://airegragsystem.vercel.app/how-it-works)
 
 The Agent helps someone understand which AI regulations and guidance to read for a product or activity. It turns a scenario into a cited research brief with a plain-language summary, relevant passages, links to the issuing authority, and open questions. The chat can ask for clarification and export a brief to PDF.
 
@@ -9,6 +9,10 @@ The Agent helps someone understand which AI regulations and guidance to read for
 FastAPI validates the scenario and starts a bounded LangGraph workflow. A checkpoint lets the same run resume after clarification. A read-only tool sends scoped queries to the Index, using hybrid keyword and vector retrieval by default. The Agent pins a run to its first evidence release and checks citation references before presenting the brief. If a product URL is provided, the Agent treats the extracted product context as untrusted input. Regulatory findings depend on the Index evidence.
 
 The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_Public) owns publication and retrieval. The [Evaluation Harness](https://github.com/Daves-Tech-Portfolio/AiReg_Evals_Public) checks workflow behaviour and evidence grounding. See the [Agent architecture](docs/architecture.md), [PDF dependency licences](docs/pdf-export-licenses.txt), and [source notices](SOURCE-NOTICES.md).
+
+## Architecture decisions
+
+The [Agent decision records](docs/architecture.md) cover the bounded graph, evidence ownership, public access, and [request-based execution](docs/architecture.md#agt-adr-04--run-research-on-demand-with-bounded-concurrency). The live [AgenticAF design table](https://airegragsystem.vercel.app/how-it-works#design-controls) shows the system-wide decisions, controls, and limits.
 
 ## Run locally
 

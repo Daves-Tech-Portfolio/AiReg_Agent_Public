@@ -16,9 +16,7 @@ flowchart TD
     Graph --> State[(Checkpoint and resume state)]
 ```
 
-The diagram is the live research workflow. The portfolio demo shows a
-labelled replays. The chat sends questions to the live backend for approved testers. The Index independently owns the
-official-source registry, release lifecycle and evidence retrieval.
+The diagram shows the live research workflow. The demo offers labelled replays and live chat when enabled. The Index independently owns the official-source registry, release lifecycle and evidence retrieval.
 
 The decisions follow [AgenticAF](https://agenticaf.io/framework-overview).
 Each one records why the boundary exists, the trade-off and the evidence
@@ -62,10 +60,7 @@ held-out scenarios and reviewed citations when qualifying new live capabilities.
 a way to inspect the research flow. Options included a sign-in wall for the whole
 site and public access to the live model workflow.
 
-**Decision and consequences.** Offer labelled replays and a link to the
-source catalogue. Keep live runs, operational traces, and source review behind
-application-side authorisation and service limits. Live chat goes through
-the Agent and Index. The Agent defaults to hybrid evidence retrieval and
+**Decision and consequences.** Offer labelled replays and a link to the source catalogue. Public live chat, when enabled, uses a short-lived browser session and server-side admission limits. Approved tester access is available as a separate mode. Operational traces and source review require their own authorisation. Live chat goes through the Agent and Index. The Agent defaults to hybrid evidence retrieval and
 pins the mode through resume. The Index applies its paid search quota and
 can report a lexical fallback when embeddings are unavailable.
 
@@ -73,3 +68,17 @@ can report a lexical fallback when embeddings are unavailable.
 test suite. Before opening any live capability, verify server-side scope checks,
 rate and spend limits, trace redaction and checkpoint isolation on the target
 deployment.
+
+## AGT-ADR-04 · Run research on demand with bounded concurrency
+
+**Context.** This portfolio demo expects occasional interactive traffic. The budget goal is to avoid idle worker costs and bound usage when someone tries the site. A durable job queue and dedicated workers would add another service and operations surface.
+
+**Decision and consequences.** Advance the LangGraph run inside the incoming request. Keep run ownership, checkpoints, admission counters and retry records in PostgreSQL so another application instance can serve the next request. Different caller sessions can progress concurrently within shared execution limits. The database serializes commands for the same owner, and the command ledger lets a retry with the same idempotency key recover or replay the original work. A run paused for clarification keeps its checkpoint and releases its execution slot. When all slots are occupied, new execution receives a retry response.
+
+| AgenticAF pillar | Impact |
+| --- | --- |
+| Cost Optimization and Sustainability | Work consumes execution resources when a request arrives. Hourly admission limits and bounded model calls constrain usage. Hosting and model usage can still incur charges. |
+| Reliability and Security Architecture | Owner-scoped state and durable checkpoints preserve isolation and let a later request resume. A request interrupted mid-run depends on retry and checkpoint recovery. |
+| Performance Efficiency and Operational Excellence | Shared execution slots limit contention across instances. Long requests occupy a slot and database connections, while polling adds read traffic. The current setup needs no worker fleet. |
+
+**Evidence and revisit.** [PostgreSQL tests](../tests/test_postgres.py) cover admission, isolation and replay. Execution limits are application settings and do not establish production throughput. Revisit when traces show sustained capacity responses, database connection pressure, or request deadlines causing useful work to stop. First measure latency and connection usage with a small concurrent test. If jobs need to survive the original request or wait through demand spikes, move execution to a durable queue with bounded, on-demand workers. Keep the existing checkpoints, idempotency and spending controls.
