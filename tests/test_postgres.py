@@ -1,9 +1,11 @@
 """Optional integration controls for an isolated Agent Postgres database."""
 import os
+from time import time
 import unittest
 from uuid import uuid4
 
-from aireg_agent.postgres import execute, migrate, postgres_runs
+from aireg_agent.postgres import execute, migrate, postgres_runs, read_progress, scheduled_cleanup
+from aireg_agent.public_access import browser_expiry
 from aireg_agent.service import RunError
 
 
@@ -101,6 +103,35 @@ class PostgresControls(unittest.TestCase):
             command = db.execute("SELECT response FROM agent_commands WHERE run_id=%s", (run_id,)).fetchone()
             self.assertIsNone(command["response"])
             self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE thread_id=%s", (run_id,)).fetchone())
+
+    def test_scheduled_cleanup_expires_legacy_data_and_preserves_a_fresh_run(self):
+        url = os.environ["AIREG_AGENT_TEST_DATABASE_URL"]
+        migrate(url)
+        owner = uuid4().hex * 2
+        payload = {"scenario": {"organisation_role": "provider", "jurisdiction": "EU", "include_timing": False}}
+        expires = int(time()) + 600
+        token = browser_expiry.set(expires)
+        try:
+            with postgres_runs(url, owner) as (db, runs):
+                old = execute(db, runs, "start", payload, uuid4().hex)["runId"]
+                key = uuid4().hex
+                fresh = execute(db, runs, "start", payload, key, prepare=True)["runId"]
+                execute(db, runs, "start", payload, key)
+                expiry = db.execute("SELECT expires_at FROM agent_run_registry WHERE run_id=%s", (fresh,)).fetchone()
+                self.assertEqual(int(expiry["expires_at"].timestamp()), expires)
+                db.execute("UPDATE agent_run_registry SET expires_at=now() + interval '23 hours' WHERE run_id=%s", (old,))
+                db.execute("UPDATE agent_commands SET created_at=now() - interval '61 minutes' WHERE run_id=%s", (old,))
+                db.execute("INSERT INTO agent_model_attempts(run_id,phase,result) VALUES(%s,'test','{}')", (old,))
+                with self.assertRaisesRegex(RunError, "expired"):
+                    read_progress(url, owner, old, 0)
+                scheduled_cleanup(url)
+                for table, column in (("agent_run_registry", "run_id"), ("checkpoints", "thread_id"),
+                                      ("checkpoint_writes", "thread_id"), ("checkpoint_blobs", "thread_id"),
+                                      ("agent_model_attempts", "run_id"), ("agent_commands", "run_id")):
+                    self.assertIsNone(db.execute(f"SELECT 1 FROM {table} WHERE {column}=%s", (old,)).fetchone())
+                self.assertIsNotNone(db.execute("SELECT 1 FROM checkpoints WHERE thread_id=%s", (fresh,)).fetchone())
+        finally:
+            browser_expiry.reset(token)
 
     def test_open_run_capacity_replays_and_releases_terminal_slots(self):
         from unittest.mock import patch

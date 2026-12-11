@@ -82,3 +82,13 @@ deployment.
 | Performance Efficiency and Operational Excellence | Shared execution slots limit contention across instances. Long requests occupy a slot and database connections, while polling adds read traffic. The current setup needs no worker fleet. |
 
 **Evidence and revisit.** [PostgreSQL tests](../tests/test_postgres.py) cover admission, isolation and replay. Execution limits are application settings and do not establish production throughput. Revisit when traces show sustained capacity responses, database connection pressure, or request deadlines causing useful work to stop. First measure latency and connection usage with a small concurrent test. If jobs need to survive the original request or wait through demand spikes, move execution to a durable queue with bounded, on-demand workers. Keep the existing checkpoints, idempotency and spending controls.
+
+## AGT-ADR-05 · Keep hosted research state for one session
+
+**Context and alternatives.** Checkpoints let the Agent resume after clarification or an interrupted request. A durable research history would require a separate storage and access policy.
+
+**Decision and consequences.** Keep questions, clarification answers and results in the Agent database for active research. Cap access at one hour from reservation and at the signed browser expiry when it comes first. Delete expired state with a scheduled sweep that skips in-flight writes. Physical deletion happens on a successful sweep after access expires. Keep operational logs and monitoring metadata under restricted access. PDF downloads stay on the user’s device.
+
+**AgenticAF impact.** Security Architecture limits how long research is accessible. Reliability preserves short-term recovery at the cost of losing access to expired work. Operational Excellence uses scheduled cleanup independent of traffic. Cost Optimization and Sustainability avoid long-term growth of session storage.
+
+**Evidence and revisit.** See [retention details](data-retention.md) and [PostgreSQL tests](../tests/test_postgres.py). Any feature for saving research beyond a session would require a separate store with explicit per-user isolation and deletion controls.

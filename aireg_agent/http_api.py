@@ -26,7 +26,7 @@ from .planning import (
 from .workflow import needs_role
 from .postgres import (
     EXECUTION_SECONDS, MAX_OWNER_REQUESTS_PER_HOUR, MAX_REQUESTS_PER_HOUR,
-    RunLimited, TimedIndex, admit, execute, mutation_slot, postgres_runs, read_progress, request_cancel,
+    RunLimited, TimedIndex, admit, execute, mutation_slot, postgres_runs, read_progress, request_cancel, scheduled_cleanup,
 )
 from .product import product_url
 from .service import RunError, RunUnavailable
@@ -208,6 +208,26 @@ def invoke(command, payload, authorization, key=None, *, prepare=False):
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "aireg-agent", "release": os.getenv("VERCEL_GIT_COMMIT_SHA") or "local"}
+
+
+@app.get("/api/session-cleanup", include_in_schema=False)
+def session_cleanup(response: Response, authorization: str | None = Header(default=None)):
+    response.headers["Cache-Control"] = "no-store"
+    secret = os.getenv("CRON_SECRET", "")
+    if len(secret) < 32 or authorization is None or not compare_digest(
+        authorization.encode(), f"Bearer {secret}".encode()
+    ):
+        raise HTTPException(401, "Scheduled cleanup requires authentication.")
+    try:
+        connection = database_url(os.environ)
+        if connection:
+            return {"expiredRunsDeleted": scheduled_cleanup(connection)}
+    except DatabaseError as error:
+        state = error.sqlstate or "unavailable"
+        _logger.error("Agent session cleanup failed category=%s sqlstate=%s", type(error).__name__, state)
+    except ValueError:
+        _logger.error("Agent session cleanup storage configuration invalid.")
+    raise HTTPException(503, "Agent session cleanup unavailable.")
 
 
 def scenario_payload(body):

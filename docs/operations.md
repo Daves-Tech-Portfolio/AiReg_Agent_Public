@@ -11,6 +11,7 @@
 - [Live progress and reconnect](#live-progress-and-reconnect)
 - [Guided scenario input and briefs](#guided-scenario-input-and-briefs)
 - [Collaborative regulatory briefs](#collaborative-regulatory-briefs)
+- [Hosted session cleanup](#hosted-session-cleanup)
 - [Tester browser access](#tester-browser-access)
 
 ## Local workflow examples
@@ -264,6 +265,10 @@ The server validates references and attaches the existing Index quotations and
 citations. Disabled or failed model execution uses server-written commentary
 and preserves the research outcome. `promptVersion` identifies a successful
 model commentary version. Omitting `brief_mode` keeps the existing response behavior.
+
+## Hosted session cleanup
+
+See [data retention](data-retention.md) for the one-hour hosted session policy and cleanup lifecycle. The portfolio code includes the authenticated cleanup endpoint. The live deployment schedules it every 15 minutes. Scheduling a separate deployment requires a server-only cron secret and a schedule.
 
 ## Tester browser access
 

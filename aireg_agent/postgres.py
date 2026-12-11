@@ -17,7 +17,7 @@ from .product import inspect_product
 from .service import ResearchRuns, RunError, RunUnavailable
 from .smartrouter import ModelRequestLimit, ModelUnavailable
 from .workflow import compatible_graph, compile_workflow, safe_command_replay, visible_events
-from .public_access import public_context
+from .public_access import BROWSER_SESSION_SECONDS, browser_expiry, public_context
 
 
 COMMAND_LOCK = 731
@@ -189,12 +189,22 @@ def postgres_runs(connection_string, owner_token, *, index=None, synthesize=None
             yield connection, runs
 
 
-def prune_expired(connection):
-    # Keep a short tombstone for each command key after removing private data.
+# The command timestamp also bounds runs created by earlier releases that set a 24-hour expiry.
+EXPIRED_RUN = """(
+    expires_at <= now() OR (prepared_until IS NOT NULL AND prepared_until <= now()) OR EXISTS (
+        SELECT 1 FROM agent_commands c WHERE c.run_id = agent_run_registry.run_id
+        AND c.created_at <= now() - interval '1 second' * %s
+    )
+)"""
+
+
+def prune_expired(connection, *, limit=8):
     # Take the same owner lock as execution, without waiting, before pruning.
     candidates = connection.execute(
-        "SELECT run_id, owner_digest FROM agent_run_registry WHERE expires_at <= now() OR prepared_until <= now() ORDER BY expires_at LIMIT 8"
+        f"SELECT run_id, owner_digest FROM agent_run_registry WHERE {EXPIRED_RUN} ORDER BY expires_at LIMIT %s",
+        (BROWSER_SESSION_SECONDS, limit),
     ).fetchall()
+    deleted = 0
     for row in candidates:
         with connection.transaction():
             locked = connection.execute(
@@ -205,36 +215,42 @@ def prune_expired(connection):
                 continue
             run_id = row["run_id"]
             removed = connection.execute(
-                """DELETE FROM agent_run_registry WHERE run_id=%s
-                   AND (expires_at <= now() OR prepared_until <= now()) RETURNING run_id""",
-                (run_id,),
+                f"DELETE FROM agent_run_registry WHERE run_id=%s AND {EXPIRED_RUN} RETURNING run_id",
+                (run_id, BROWSER_SESSION_SECONDS),
             ).fetchone()
             if removed:
                 PostgresSaver(connection).delete_thread(run_id)
                 connection.execute("DELETE FROM agent_model_attempts WHERE run_id=%s", (run_id,))
-                connection.execute("UPDATE agent_commands SET response=NULL WHERE run_id=%s", (run_id,))
+                connection.execute("UPDATE agent_commands SET response=NULL, checkpoint_before=NULL WHERE run_id=%s", (run_id,))
+                deleted += 1
     connection.execute(
         """DELETE FROM agent_commands WHERE (owner_digest, idempotency_key) IN (
             SELECT owner_digest, idempotency_key FROM agent_commands c
-            WHERE created_at < now() - interval '48 hours'
+            WHERE created_at <= now() - interval '1 second' * %s
               AND NOT EXISTS (SELECT 1 FROM agent_run_registry r WHERE r.run_id=c.run_id)
-            LIMIT 64
-        )"""
+            LIMIT %s
+        )""", (BROWSER_SESSION_SECONDS, max(64, limit)),
     )
     connection.execute(
         """DELETE FROM agent_admission WHERE (scope, hour) IN (
             SELECT scope, hour FROM agent_admission
             WHERE hour < now() - interval '2 days'
-               OR (scope <> 'public_day:global' AND hour < now() - interval '2 hours') LIMIT 64
-        )"""
+               OR (scope <> 'public_day:global' AND hour <= now() - interval '1 second' * %s) LIMIT %s
+        )""", (BROWSER_SESSION_SECONDS, max(64, limit)),
     )
+    return deleted
+
+
+def scheduled_cleanup(connection_string):
+    with psycopg.connect(connection_string, autocommit=True, row_factory=dict_row,
+                         connect_timeout=5, options="-c statement_timeout=5000") as connection:
+        return prune_expired(connection, limit=16)
 
 
 def registry_record(connection, run_id, owner):
     record = connection.execute(
-        """SELECT * FROM agent_run_registry WHERE run_id=%s AND owner_digest=%s AND expires_at > now()
-           AND (prepared_until IS NULL OR prepared_until > now())""",
-        (run_id, owner),
+        f"SELECT * FROM agent_run_registry WHERE run_id=%s AND owner_digest=%s AND NOT {EXPIRED_RUN}",
+        (run_id, owner, BROWSER_SESSION_SECONDS),
     ).fetchone()
     if not record:
         raise RunUnavailable("Run unavailable or expired.")
@@ -286,9 +302,10 @@ def reserve(connection, runs, command, payload, key, digest, *, prepare=False):
                 admit_public_start(connection, identity.network_digest)
             run_id, before = uuid4().hex, None
             record = connection.execute(
-                """INSERT INTO agent_run_registry(run_id, owner_digest, prepared_until)
-                   VALUES (%s,%s,CASE WHEN %s THEN now() + interval '2 minutes' END) RETURNING *""",
-                (run_id, owner, prepare),
+                """INSERT INTO agent_run_registry(run_id, owner_digest, expires_at, prepared_until)
+                   VALUES (%s, %s, LEAST(now() + interval '1 second' * %s, to_timestamp(%s)),
+                           CASE WHEN %s THEN now() + interval '2 minutes' END) RETURNING *""",
+                (run_id, owner, BROWSER_SESSION_SECONDS, browser_expiry.get(), prepare),
             ).fetchone()
         else:
             run_id = payload["run_id"]
@@ -318,9 +335,9 @@ def request_cancel(connection_string, owner_token, run_id, revision, key):
         admit(connection, owner, "request", MAX_REQUESTS_PER_HOUR, MAX_OWNER_REQUESTS_PER_HOUR)
         with connection.transaction():
             record = connection.execute(
-                """SELECT revision, terminal_at, prepared_until, cancel_request_key, cancel_request_revision
-                   FROM agent_run_registry WHERE run_id=%s AND owner_digest=%s AND expires_at > now()
-                   AND (prepared_until IS NULL OR prepared_until > now()) FOR UPDATE""", (run_id, owner),
+                f"""SELECT revision, terminal_at, prepared_until, cancel_request_key, cancel_request_revision
+                   FROM agent_run_registry WHERE run_id=%s AND owner_digest=%s AND NOT {EXPIRED_RUN}
+                   FOR UPDATE""", (run_id, owner, BROWSER_SESSION_SECONDS),
             ).fetchone()
             if not record:
                 raise RunUnavailable("Run unavailable or expired.")
@@ -355,8 +372,8 @@ def complete_command(connection, runs, command, payload, key, record, before):
     with mutation_slot(connection):
         if record["prepared_until"] is not None:
             activated = connection.execute(
-                """UPDATE agent_run_registry SET prepared_until=NULL, expires_at=now() + interval '24 hours'
-                   WHERE run_id=%s AND prepared_until > now() RETURNING expires_at""", (run_id,),
+                """UPDATE agent_run_registry SET prepared_until=NULL
+                   WHERE run_id=%s AND expires_at > now() AND prepared_until > now() RETURNING expires_at""", (run_id,),
             ).fetchone()
             if not activated:
                 raise RunUnavailable("Run reservation expired.")

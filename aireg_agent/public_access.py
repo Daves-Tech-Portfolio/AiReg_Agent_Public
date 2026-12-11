@@ -5,6 +5,10 @@ from hmac import digest
 from ipaddress import ip_address, ip_network
 
 
+BROWSER_SESSION_SECONDS = 3600
+browser_expiry = ContextVar("agent_browser_expiry", default=None)
+
+
 @dataclass(frozen=True)
 class PublicIdentity:
     owner_token: str

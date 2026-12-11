@@ -11,6 +11,22 @@ from aireg_agent.postgres import RunLimited
 
 
 class HttpControls(unittest.TestCase):
+    def test_scheduled_cleanup_requires_its_own_bearer(self):
+        secret = "fixture-cron-secret-" * 3
+        with (
+            patch.dict(os.environ, {"CRON_SECRET": secret}),
+            patch("aireg_agent.http_api.database_url", return_value="fixture-database"),
+            patch("aireg_agent.http_api.scheduled_cleanup", return_value=3) as cleanup,
+            TestClient(app) as client,
+        ):
+            self.assertEqual(client.get("/api/session-cleanup").status_code, 401)
+            self.assertEqual(client.get("/api/session-cleanup", headers={"Authorization": "Bearer wrong"}).status_code, 401)
+            cleanup.assert_not_called()
+            result = client.get("/api/session-cleanup", headers={"Authorization": f"Bearer {secret}"})
+            self.assertEqual(result.json(), {"expiredRunsDeleted": 3})
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            cleanup.assert_called_once_with("fixture-database")
+
     def test_hosted_and_paid_modes_require_server_provisioned_caller(self):
         allowed = "a" * 40
         wrong = "b" * 40

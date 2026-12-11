@@ -1,6 +1,6 @@
 # Agent data retention
 
-This note describes the live browser demo. The portfolio source snapshot contains the earlier cleanup implementation.
+This note describes the live browser demo and its Agent-side retention controls. The live deployment configures the scheduler and its secret.
 
 ## What the Agent keeps
 

@@ -14,12 +14,12 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.datastructures import MutableHeaders
 
 from .expanded import expanded_enabled
-from .public_access import PublicIdentity, public_context, trusted_network
+from .public_access import BROWSER_SESSION_SECONDS, PublicIdentity, browser_expiry, public_context, trusted_network
 
 PUBLIC = Path(__file__).with_name("web")
 COOKIE = "aireg_agent_demo"
 PUBLIC_COOKIE = "__Host-aireg_agent_public"
-LIFETIME = 3600
+LIFETIME = BROWSER_SESSION_SECONDS
 PROTECTED = re.compile(r"/api/runs(?:/.*)?|/api/freshness-investigations(?:/.*)?")
 BROWSER_RUN = re.compile(
     r"/api/runs(?:/preview|/prepare|/[a-f0-9]{32}(?:/progress|/clarify|/cancel|/cancel-request)?)?"
@@ -112,7 +112,7 @@ def anonymous_session(request, config):
     session, expires, _ = value.split(".")
     if not 0 < int(expires) - time() <= LIFETIME or not compare_digest(anonymous_cookie(session, expires, secret), value):
         return None
-    return session
+    return session, int(expires)
 
 
 def cookie_value(name, expires, secret):
@@ -132,7 +132,8 @@ def session_caller(request, config):
         return None
     if not compare_digest(cookie_value(name, expiry, secret), token):
         return None
-    return testers.get(name, {}).get("caller_token")
+    caller = testers.get(name, {}).get("caller_token")
+    return (caller, int(expiry)) if caller else None
 
 
 def no_store(status, body):
@@ -161,6 +162,7 @@ class BrowserRunAccess:
         public = public_config()
         public_mode = os.getenv("AIREG_AGENT_WEB_PUBLIC_ENABLED") == "1"
         identity = None
+        expires = None
         if public_mode and browser_run:
             if public is None:
                 await no_store(503, {"detail": "Public browser research is unavailable."})(scope, receive, send)
@@ -177,11 +179,13 @@ class BrowserRunAccess:
             if not session:
                 await no_store(401, {"detail": "Refresh the public browser session."})(scope, receive, send)
                 return
+            session, expires = session
             owner = "public-" + digest(public[0], ("public-owner.v1:" + session).encode(), "sha256").hex()
             identity = PublicIdentity(owner, network)
         caller = session_caller(request, config) if browser_run else None
         if identity is None:
             if caller:
+                caller, expires = caller
                 if request.method != "GET" and request.headers.get("origin") != config[1]:
                     await no_store(403, {"detail": "Origin not allowed."})(scope, receive, send)
                     return
@@ -201,9 +205,11 @@ class BrowserRunAccess:
             await send(message)
 
         token = public_context.set(identity)
+        expiry_token = browser_expiry.set(expires)
         try:
             await self.app(scope, receive, send_private)
         finally:
+            browser_expiry.reset(expiry_token)
             public_context.reset(token)
 
 

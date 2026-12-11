@@ -34,7 +34,7 @@
       <form id="scenario" class="composer">
         <label class="sr-only" for="question">Your regulatory question</label>
         <div class="chat-bar">
-          <textarea id="question" rows="2" maxlength="600" placeholder="Describe what your AI does, who uses it, and where it will operate." aria-describedby="session-note thread-note"></textarea>
+          <textarea id="question" rows="2" maxlength="600" placeholder="Describe what your AI does, who uses it, and where it will operate." aria-describedby="session-note thread-note privacy-note"></textarea>
           <button class="primary send" id="preview" type="submit">Send</button>
         </div>
         <fieldset class="retrieval-method" id="retrieval-method" aria-describedby="retrieval-note" disabled>
@@ -51,6 +51,7 @@
         </div>
         <p class="session-note" id="thread-note" role="status" hidden></p>
         <p class="session-note" id="session-note" tabindex="-1" role="status">Checking live research access…</p>
+        <p class="small" id="privacy-note">We save your research temporarily so you can continue your session. It expires within one hour and is cleared automatically. We keep operational logs and monitoring metadata securely.</p>
         <details id="recorded-examples" hidden>
           <summary>See recorded research examples</summary>
           <div class="starters">
