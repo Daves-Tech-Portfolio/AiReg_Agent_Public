@@ -18,10 +18,10 @@
   </header>
   <main class="wrap" id="main">
     <section class="intro" aria-labelledby="title">
-
-      <h1 id="title">Check your<br class="desktop"> regulatory exposure.</h1>
-      <p class="intro-copy">Ask about AI regulations and get a research brief grounded in official sources.</p>
-      <section class="card research" id="research" aria-labelledby="research-title" hidden>
+      <h1 id="title">Which AI rules should you check?</h1>
+      <p class="intro-copy">Ask about your AI or share a company website. We’ll show you where to start and link to the official sources.</p>
+      <div class="chat-window">
+      <section class="research" id="research" aria-labelledby="research-title" hidden>
         <div class="heading">
           <h2 id="research-title" tabindex="-1">Where to start</h2>
           <p class="tag" id="mode">Recorded example</p>
@@ -45,58 +45,25 @@
         <p id="retrieval-note" class="small" role="status"></p>
         <button type="button" class="chip" id="reset-search" hidden>New chat</button>
         <div class="starters" aria-label="Suggested questions">
+          <button type="button" class="chip" data-question="google">Google company example</button>
           <button type="button" class="chip" data-question="finance">A finance app in the UK</button>
           <button type="button" class="chip" data-question="hiring">AI in hiring</button>
           <button type="button" class="chip" data-question="support">An AI support assistant</button>
         </div>
         <p class="session-note" id="thread-note" role="status" hidden></p>
-        <p class="session-note" id="session-note" tabindex="-1" role="status">Checking live research access…</p>
-        <p class="small" id="privacy-note">We save your research temporarily so you can continue your session. It expires within one hour and is cleared automatically. We keep operational logs and monitoring metadata securely.</p>
+        <p class="session-note" id="session-note" tabindex="-1" role="status">Connecting…</p>
+        <p class="small" id="privacy-note">Your chat is saved for up to an hour so you can return to it. We keep operational logs securely.</p>
         <details id="recorded-examples" hidden>
-          <summary>See recorded research examples</summary>
+          <summary>See example research reports</summary>
           <div class="starters">
-            <button type="button" class="chip" data-starter="literacy">AI literacy brief</button>
-            <button type="button" class="chip" data-starter="mixed">AI literacy with an open timing question</button>
+            <button type="button" class="chip" data-starter="google-uk">Google · UK</button>
+            <button type="button" class="chip" data-starter="tesco-uk">Tesco · UK</button>
           </div>
-        </details>
-        <details id="product-link" class="research-context" hidden>
-          <summary>Add a product link</summary>
-          <label for="product-url">Public product or service page</label>
-          <input id="product-url" type="url" maxlength="1000" placeholder="https://example.com/product" aria-describedby="product-link-note">
-          <p class="small" id="product-link-note">Use a public HTTPS link without a sign-in or query string. You’ll review the details before research starts.</p>
-        </details>
-        <details id="research-context" class="research-context" hidden>
-          <summary>Research options</summary>
-          <div class="fields">
-            <div>
-              <label for="role">Organisation’s role</label>
-              <select id="role">
-                <option value="">Leave unspecified</option>
-                <option value="provider">We build or supply it</option>
-                <option value="deployer">We use it</option>
-                <option value="unknown">I’m not sure</option>
-              </select>
-            </div>
-            <div>
-              <label for="as-of">Historical date</label>
-              <input id="as-of" type="date">
-            </div>
-          </div>
-          <div id="market-context" hidden>
-            <label for="markets">Jurisdictions</label>
-            <input id="markets" maxlength="18" placeholder="UK, EU, US" aria-describedby="market-hint">
-            <p class="small" id="market-hint">Leave blank to use the markets in your question. Enter up to three codes, such as UK, EU, US. Use UK or GB for the United Kingdom. Other codes are SG, INTL, CN, JP, AE, AU, SA and IN.</p>
-          </div>
-          <label for="purpose">What the system does</label>
-          <input id="purpose" maxlength="400" placeholder="Suggests replies to support requests">
-          <label for="people">Who it affects</label>
-          <input id="people" maxlength="400" placeholder="Staff or customers">
-          <label for="location">Where it is used</label>
-          <input id="location" maxlength="400" placeholder="France">
         </details>
       </form>
+      </div>
       <details id="tester-access" class="tester-access" hidden>
-        <summary>Tester access</summary>
+        <summary>Tester sign-in</summary>
         <form id="sign-in" class="pass" hidden>
           <label for="demo-pass">Demo pass</label>
           <div class="pass-row">

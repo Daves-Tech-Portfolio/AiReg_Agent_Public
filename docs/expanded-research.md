@@ -15,3 +15,15 @@ Keep the legacy scenario path as the default until expanded corpus and Agent qua
 5. Follow official links and any attached reuse notices. The public brief keeps Indian excerpts link-only unless the cited passage has accompanying, accepted research commentary.
 
 The `agent.scope_preview.v1` goals and `agent.run.v1` research questions identify each part and its market. A market with one part keeps its market ID. Multiple parts in one market use IDs such as `EU:1` and `EU:2`. A successful lookup records the actual retrieval mode, and precise source lookups can record `requestedLocators` and `missingLocators`. The Index reports actual parent provisions when only the parent is indexed. Navigation sources carry provenance and exact quotes where reuse terms allow. Existing EU Act scenarios and earlier expanded checkpoints remain readable.
+
+## Company website research
+
+The live demo supports company research without sign-in. On a self-hosted deployment, enable the expanded corpus, the configured Index and model integrations, and `AIREG_AGENT_ENABLE_COMPANY_ASSESSMENT=1`. Anonymous company research also requires public browser access and `AIREG_AGENT_ENABLE_PUBLIC_COMPANY_ASSESSMENT=1`.
+
+Ask the Agent to assess a company and include its public HTTPS website. The reader follows the site’s robots policy and stays on the submitted host and its www variant. The model can prioritise links from a bounded list. The Agent validates link selections, reads up to eight HTML pages, and checks each selected excerpt against the pages it read. A reported location describes the company’s footprint. Confirm how AI is used in each market before drawing conclusions about its exposure.
+
+Use the chat to confirm priority markets, AI activities, affected people and any decisions or human review. You can also ask for a conditional screen of named markets. The Agent searches one pinned Index release in the selected mode, with up to three Index reads for public runs and six for approved testers. Public model admission is network-scoped and shares the service quota. Official Index passages support the regulatory findings. The company website provides business context.
+
+The chat shows the executive brief and the browser-generated PDF contains the dated citations, available quotations and coverage gaps. If the model budget is exhausted or the Agent cannot prepare a validated brief, the chat explains the stop and withholds the executive PDF. Run state can resume within the original browser session.
+
+Open **See example research reports** on the [live Agent](https://airegresearchagent.vercel.app/) to read and download the prepared, hypothetical UK reports for Google and Tesco. The examples run locally without model or Index calls. Use `python -m unittest discover -s tests -p test_company_assessment.py -v` to exercise the website and graph contract with fixtures.

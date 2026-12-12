@@ -18,6 +18,7 @@ from langsmith import tracing_context
 from .navigation import COLLABORATIVE_MODES
 from .expanded import expanded_scenario, validate_scope
 from .product import product_selection, product_url
+from .company import browser_company_advance, COMPANY_ADVANCE_NODES, company_review
 from .smartrouter import ModelUnavailable
 from .planning import MAX_TOOL_CALLS, validate_scenario_details
 from .telemetry import current_trace_id, operation
@@ -199,14 +200,18 @@ class ResearchRuns:
 
     def recover(self, run_id: str) -> dict:
         config, snapshot = self._authorized(run_id)
-        if snapshot.values["status"] == "running" and not snapshot.interrupts and snapshot.next:
+        if (snapshot.values["status"] == "running" and not snapshot.interrupts and snapshot.next
+                and not COMPANY_ADVANCE_NODES.intersection(snapshot.next)):
             with operation("agent.run.recover", run_id):
                 self.graph.invoke(None, config)
         return self.status(run_id)
 
     def status(self, run_id: str) -> dict:
         _, snapshot = self._authorized(run_id)
-        return public_view(run_id, snapshot.values, bool(snapshot.interrupts))
+        result = public_view(run_id, snapshot.values, bool(snapshot.interrupts))
+        if result["status"] == "running" and COMPANY_ADVANCE_NODES.intersection(snapshot.next):
+            result["readyToAdvance"] = True
+        return result
 
     def validate_mutation(self, run_id: str, command: str, role=None) -> None:
         _, snapshot = self._authorized(run_id)
@@ -216,14 +221,21 @@ class ResearchRuns:
                 raise RunError("Run is not awaiting clarification.")
             self._validate_clarification(snapshot, role)
         elif command == "advance":
-            if snapshot.interrupts or status != "running" or not snapshot.next:
+            browser_checkpoint = COMPANY_ADVANCE_NODES.intersection(snapshot.next)
+            if (snapshot.interrupts or status != "running" or not snapshot.next
+                    or (browser_company_advance.get() and not browser_checkpoint)):
                 raise RunError("Run has no interrupted execution to advance.")
         elif command == "cancel" and status not in ("running", "cancelled"):
             raise RunError("Run has already finished.")
 
     @staticmethod
     def _validate_clarification(snapshot, answer):
-        if "confirm_product" in snapshot.next:
+        if "confirm_company" in snapshot.next:
+            try:
+                company_review(answer)
+            except ValueError as error:
+                raise RunError(str(error)) from None
+        elif "confirm_product" in snapshot.next:
             try:
                 product_selection(snapshot.values["product_context"], answer)
             except ValueError as error:

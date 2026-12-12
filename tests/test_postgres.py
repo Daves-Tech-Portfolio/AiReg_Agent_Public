@@ -178,6 +178,31 @@ class PostgresControls(unittest.TestCase):
                     model(uuid4().hex)
             self.assertEqual(called, [1])
 
+    def test_public_model_admission_survives_cookie_rotation(self):
+        from time import monotonic
+        from unittest.mock import patch
+        from aireg_agent.postgres import admitted_model
+        from aireg_agent.public_access import PublicIdentity, public_context
+        from aireg_agent.smartrouter import ModelRequestLimit
+
+        url = os.environ["AIREG_AGENT_TEST_DATABASE_URL"]
+        migrate(url)
+        network = uuid4().hex
+        with (postgres_runs(url, uuid4().hex * 2) as (db, _),
+              patch("aireg_agent.postgres.MAX_OWNER_MODEL_CALLS_PER_HOUR", 1)):
+            for first_request in (True, False):
+                owner = uuid4().hex
+                token = public_context.set(PublicIdentity(owner, network))
+                try:
+                    model = admitted_model(db, owner, monotonic() + 45, "test", dict)
+                    if first_request:
+                        self.assertEqual(model(uuid4().hex), {})
+                    else:
+                        with self.assertRaises(ModelRequestLimit):
+                            model(uuid4().hex)
+                finally:
+                    public_context.reset(token)
+
     def test_remaining_deadline_stops_external_calls_before_admission(self):
         from time import monotonic
         from aireg_agent.index_http import IndexUnavailable

@@ -109,24 +109,48 @@ class PageText(HTMLParser):
 
 
 def read_product_page(value, *, deadline=None):
+    value, body = read_public_resource(value, deadline=deadline)
+    parser = PageText()
+    parser.feed(body)
+    parser.close()
+    return value, " ".join(parser.pieces)[:MAX_TEXT_CHARS]
+
+
+class PublicPageStatus(ValueError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("Public page is unavailable.")
+
+
+def read_public_resource(value, *, deadline=None, hosts=None, media_type="text/html", allowed=None):
     deadline = min(deadline if deadline is not None else float("inf"), monotonic() + 8)
     for _ in range(3):
         url = product_url(value)
-        timeout = min(3, deadline - monotonic())
-        if timeout <= 0:
-            raise TimeoutError
-        address = public_addresses(url.hostname)[0]
-        timeout = min(3, deadline - monotonic())
-        if timeout <= 0:
-            raise TimeoutError
-        connection = PublicPageConnection(url.hostname, address, timeout, deadline)
+        if (hosts is not None and url.hostname not in hosts) or (allowed is not None and not allowed(value)):
+            raise ValueError("Page is outside the approved website scope.")
+        addresses = public_addresses(url.hostname)
+        for i, address in enumerate(addresses[:2]):
+            timeout = min(3, deadline - monotonic())
+            if timeout <= 0:
+                raise TimeoutError
+            connection = PublicPageConnection(url.hostname, address, timeout, deadline)
+            try:
+                connection.connect()
+            except (ConnectionError, TimeoutError):
+                connection.close()
+                if i + 1 >= min(len(addresses), 2):
+                    raise
+            else:
+                break
         try:
-            connection.request("GET", url.path or "/", headers={"Accept": "text/html", "Accept-Encoding": "identity"})
+            connection.request("GET", url.path or "/", headers={"Accept": media_type, "Accept-Encoding": "identity"})
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 value = urljoin(value, response.getheader("Location"))
                 continue
-            if (response.status != 200 or response.headers.get_content_type() != "text/html"
+            if response.status != 200:
+                raise PublicPageStatus(response.status)
+            if (response.headers.get_content_type() != media_type
                     or response.getheader("Content-Encoding", "identity").lower() != "identity"):
                 raise ValueError("Product page is unavailable.")
             body = bytearray()
@@ -141,10 +165,7 @@ def read_product_page(value, *, deadline=None):
                     raise ValueError("Product page exceeds the size limit.")
         finally:
             connection.close()
-        parser = PageText()
-        parser.feed(body.decode("utf-8", errors="replace"))
-        parser.close()
-        return value, " ".join(parser.pieces)[:MAX_TEXT_CHARS]
+        return value, body.decode("utf-8", errors="replace")
     raise ValueError("Product page redirected too many times.")
 
 

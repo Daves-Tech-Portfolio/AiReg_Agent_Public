@@ -13,7 +13,7 @@ from .planning import (
 
 COLLABORATIVE_MODES = ("collaborative", "collaborative_model")
 PROMPT_VERSION = "agent.navigation.prompt.v9"
-HISTORICAL_PROMPT_VERSION = "agent.navigation.historical.v10"
+HISTORICAL_PROMPT_VERSION = "agent.navigation.historical.v14"
 SUMMARY_KEY = "$summary"
 MAX_REASONING_WORDS = 300
 MAX_REASONING_PARAGRAPHS = 5
@@ -126,6 +126,9 @@ def model_context(state, *, partial=False):
     product = state.get("product_context", {})
     return {
         "includeSummary": True,
+        **({"executiveCompany": True, "reported_business": [
+            redact_reported_text(fact["text"])[:180] for fact in state.get("company_profile", {}).get("facts", [])[:4]
+        ]} if scenario.get("company_assessment") else {}),
         **({"user_confirmed_product_context": product["facts"]} if product.get("status") == "confirmed" else {}),
         # Exclude out-of-coverage parts of the original request from partial synthesis.
         "question": None if historical or partial else redact_reported_text(scenario.get("question")),
@@ -135,9 +138,11 @@ def model_context(state, *, partial=False):
         "goals": [{
             "goalId": finding["question"],
             **({"jurisdiction": parts[finding["question"]]["jurisdiction"],
-                "question": None if partial else redact_reported_text(
-                    scenario["question"] if parts[finding["question"]].get("readingCheck")
-                    else parts[finding["question"]]["question"])}
+                "question": (redact_reported_text(parts[finding["question"]]["companyQuestion"])
+                             if parts[finding["question"]].get("companyQuestion") else
+                             None if partial else redact_reported_text(
+                                 scenario["question"] if parts[finding["question"]].get("readingCheck")
+                                 else parts[finding["question"]]["question"]))}
                if historical else {}),
             "evidence": [{"id": i, "text": row["text"], "provision": row["provision"],
                           **({key: row[key] for key in ("sourceId", "sourceTitle", "jurisdiction", "edition", "authority")}
@@ -273,7 +278,51 @@ def validate_research_summary(value, context, findings):
             if public_prose(understanding, 300) and not HISTORICAL_DETERMINATION.search(understanding) else {})}
 
 
-def presentation_fields(commentary, findings):
+
+MODEL_REFERENCE = re.compile(r" *\[\d+(?:\s*[,–-]\s*\d+)*\]")
+MANDATORY_HUMAN_INVOLVEMENT = re.compile(
+    r"\b(?:requir\w*|mandatory|need\w*)\b[^.!?]{0,30}\bmeaningful human involvement\b"
+    r"|\bmeaningful human involvement\b[^.!?]{0,20}\b(?:required|mandatory)\b", re.I,
+)
+
+
+def validate_executive_brief(value, context):
+    """Validate each company paragraph independently and derive findings from its references."""
+    if not isinstance(value, dict) or value.keys() != {"understanding", "paragraphs"}:
+        raise ValueError("Invalid executive brief envelope.")
+    rows = value["paragraphs"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_REASONING_PARAGRAPHS:
+        raise ValueError("Invalid executive brief length.")
+    accepted, findings = [], {}
+    goal_ids = {row["goalId"] for row in context["goals"]}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        goal = row.get("goalId")
+        if not isinstance(goal, str) or goal not in goal_ids or goal in findings:
+            continue
+        row = {key: MODEL_REFERENCE.sub("", value) if key in ("text", "lead", "followUp") and isinstance(value, str)
+               else value for key, value in row.items()}
+        if goal.endswith(":insurance_automated_decisions") and any(
+            isinstance(row.get(key), str) and MANDATORY_HUMAN_INVOLVEMENT.search(row[key])
+            for key in ("text", "lead", "followUp")
+        ):
+            continue
+        candidate = {"commentary": row.get("text"), "evidenceRefs": row.get("evidenceRefs"),
+                     "factRefs": list(context["reported_facts"])}
+        summary = validate_research_summary(
+            {"understanding": "", "paragraphs": [row]}, context, {goal: candidate},
+        ) if isinstance(candidate["evidenceRefs"], list) else None
+        if not summary:
+            continue
+        accepted.extend(summary["paragraphs"])
+        findings[goal] = candidate
+    if not accepted or sum(len(row["text"].split()) for row in accepted) > MAX_REASONING_WORDS:
+        raise ValueError("No usable executive brief.")
+    findings[SUMMARY_KEY] = {"paragraphs": accepted}
+    return findings
+
+def presentation_fields(commentary, findings, *, include_quotes=False):
     summary = commentary.get(SUMMARY_KEY)
     if not summary:
         return {}
@@ -285,7 +334,7 @@ def presentation_fields(commentary, findings):
         if not sources or any(not 0 <= ref < len(sources) for ref in row["evidenceRefs"]):
             return {}
         paragraphs.append({**{key: row[key] for key in ("text", "lead", "followUp") if key in row}, "sources": [
-            {key: value for key, value in sources[ref].items() if key not in ("text", "quote")}
+            {key: value for key, value in sources[ref].items() if key != "text" and (key != "quote" or include_quotes)}
             for ref in row["evidenceRefs"]
         ]})
     return {"researchSummary": paragraphs, **({"scenarioUnderstanding": summary["understanding"]}
@@ -313,6 +362,7 @@ def creditworthiness_lead(findings, question):
 
 
 def expanded_navigation_view(state):
+    scenario = state["scenario"]
     reason = state["stop_reason"]
     commentary = state.get("commentary", {})
     findings = []
@@ -322,7 +372,7 @@ def expanded_navigation_view(state):
         part = research_part(state, goal)
         check = READING_CHECKS.get(part.get("readingCheck"), {})
         jurisdiction = part["jurisdiction"]
-        market = JURISDICTIONS[jurisdiction][0]
+        market = part.get("companyMarket", JURISDICTIONS[jurisdiction][0])
         model = {} if any(official_link_only(row) for row in finding["evidence"]) else commentary.get(goal, {})
         sources = [{**{key: row[key] for key in (
             "sourceId", "sourceTitle", "provision", "edition", "url", "authority", "jurisdiction", "snapshotDate"
@@ -340,8 +390,11 @@ def expanded_navigation_view(state):
             leads.append({**lead, "sources": [{key: value for key, value in source.items() if key != "quote"}
                                               for source in lead_sources]})
         findings.append({
-            "goalId": goal, "jurisdiction": jurisdiction, "title": check.get("title", market),
-            **({"question": part["question"]} if not check and part["question"] != state["scenario"].get("question") else {}),
+            "goalId": goal, "jurisdiction": jurisdiction,
+            "title": (f"{market} · {check['title']}" if check.get("title") and "companyMarket" in part
+                      else check.get("title", market)),
+            **({"question": part["question"]} if not check and "companyMarket" not in part
+               and part["question"] != state["scenario"].get("question") else {}),
             **lead,
             "commentaryMode": "model" if model else "template",
             **(model or {
@@ -365,15 +418,16 @@ def expanded_navigation_view(state):
             if check.get("provision") and gap == "locator_not_indexed":
                 coverage_gap = "We couldn't verify the key provision for this issue in the searchable sources."
             gaps.append({"goalId": goal, "jurisdiction": jurisdiction,
-                         "title": check.get("title", JURISDICTIONS[jurisdiction][0]),
-                         **({"question": part["question"]} if not check and part["question"] != state["scenario"].get("question") else {}),
+                         "title": check.get("title", part.get("companyMarket", JURISDICTIONS[jurisdiction][0])),
+                         **({"question": part["question"]} if not check and "companyMarket" not in part
+                            and part["question"] != state["scenario"].get("question") else {}),
                          "reason": gap, "readingLeads": [],
                          **state.get("locator_scopes", {}).get(goal, {}),
                          "nextStep": coverage_gap or EVIDENCE_GAPS.get(gap, "We did not find an official source for this part of your question.")})
     if reason and not gaps and not findings:
         gaps.append({"goalId": "scope", "reason": reason, "readingLeads": [],
                      "nextStep": READING.get(reason, "Check the country and date you want to research, then try again.")})
-    for market in unserved_markets(state["scenario"]):
+    for market in (() if state["scenario"].get("company_assessment") else unserved_markets(state["scenario"])):
         gaps.append({"goalId": "unsupported_jurisdiction", "title": market,
                      "reason": "unsupported_jurisdiction", "readingLeads": [],
                      "nextStep": "Check the official rules for this country separately."})
@@ -382,6 +436,10 @@ def expanded_navigation_view(state):
     models = sum(finding["commentaryMode"] == "model" for finding in findings)
     mode = ("mixed" if models < len(findings) else "model") if models else "template"
     markets = [JURISDICTIONS[code][0] for code in resolve_jurisdictions(state["scenario"])]
+    if state["scenario"].get("company_assessment"):
+        markets = [row["name"] for row in state.get("company_matrix", []) if row["goalIds"]]
+    markets = [f"the {name}" if name in {"European Union", "United Kingdom", "United States"} else name
+               for name in markets]
     understanding = ("You want to know which rules could apply in "
                      + ", ".join(markets) + ".") if markets else None
     opening_lead = creditworthiness_lead(findings, state["scenario"].get("question", ""))
@@ -396,7 +454,7 @@ def expanded_navigation_view(state):
             **({"openingLead": opening_lead} if opening_lead else {}),
             "historicalEvidenceOnly": True, "overview": overview, "findings": findings, "gaps": gaps,
             **({"scenarioUnderstanding": understanding} if understanding else {}),
-            **presentation_fields(commentary, findings),
+            **presentation_fields(commentary, findings, include_quotes=bool(scenario.get("company_assessment"))),
             "limits": "The links show dated versions of the rules. Check whether they still apply where you plan to use the system. " + LIMITS,
             "promptVersion": HISTORICAL_PROMPT_VERSION if models else None}
 

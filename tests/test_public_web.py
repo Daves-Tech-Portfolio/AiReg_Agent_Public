@@ -1,4 +1,5 @@
 import asyncio
+import json
 from hashlib import sha256
 import os
 from time import time
@@ -114,6 +115,70 @@ class PublicWebTests(unittest.TestCase):
             self.assertIn("Max-Age=0", signed_out.headers["set-cookie"])
             os.environ["AIREG_AGENT_WEB_PUBLIC_ENABLED"] = "0"
             self.assertEqual(client.get("/api/demo-session", headers=self.network).json(), {"enabled": False, "signedIn": False})
+
+    def test_company_tester_and_public_sessions_coexist_in_production(self):
+        env = {**self.config(), "AIREG_AGENT_ENABLE_EXPANDED_CORPUS": "1",
+               "AIREG_AGENT_ENABLE_COMPANY_ASSESSMENT": "1",
+               "AIREG_AGENT_WEB_LIVE_ENABLED": "1",
+               "AIREG_AGENT_WEB_TESTERS": json.dumps({"review": {
+                   "pass_sha256": sha256(b"t" * 40).hexdigest(), "caller_token": "p" * 40}})}
+        headers = {**self.network, "origin": self.origin, "idempotency-key": "tester-advance"}
+        scenario = {"scenario": {"corpus": "expanded", "company_assessment": True, "company_url": "https://example.com",
+                                  "question": "Assess our company for AI regulations in Germany.", "as_of": "2026-12-12"}}
+        with (patch.dict(os.environ, env, clear=True),
+              patch("aireg_agent.http_api.invoke", return_value={"advanced": True}) as advance_call,
+              TestClient(app, base_url=self.origin) as client):
+            session = client.get("/api/demo-session", headers=headers).json()
+            self.assertTrue(session["publicAccess"])
+            self.assertTrue(session["testerAccess"])
+            self.assertNotIn("companyAssessment", session)
+            self.assertEqual(client.post("/api/runs/preview", json=scenario, headers=headers).status_code, 403)
+            result = client.post("/api/demo-session", json={"pass": "t" * 40}, headers=headers)
+            self.assertTrue(result.json()["companyAssessment"])
+            self.assertTrue(client.get("/api/demo-session", headers=headers).json()["companyAssessment"])
+            self.assertEqual(client.post("/api/runs/preview", json=scenario, headers=headers).status_code, 200)
+            advance = "/api/runs/" + "0" * 32 + "/advance"
+            self.assertEqual(client.post(advance, json={"revision": 1}, headers=headers).status_code, 200)
+            self.assertEqual(advance_call.call_args.args[2], "Bearer " + "p" * 40)
+            self.assertEqual(client.delete("/api/demo-session", headers=headers).status_code, 200)
+            self.assertTrue(client.get("/api/demo-session", headers=headers).json()["publicAccess"])
+            self.assertEqual(client.post("/api/runs/preview", json=scenario, headers=headers).status_code, 403)
+
+    def test_public_landing_company_uses_selected_search_and_model(self):
+        env = {**self.config(), "AIREG_AGENT_ENABLE_EXPANDED_CORPUS": "1",
+               "AIREG_AGENT_ENABLE_COMPANY_ASSESSMENT": "1",
+               "AIREG_AGENT_ENABLE_PUBLIC_COMPANY_ASSESSMENT": "1"}
+        headers = {**self.network, "origin": self.origin, "idempotency-key": "public-company"}
+        scenario = {"scenario": {"corpus": "expanded", "company_assessment": True,
+                                  "company_url": "https://about.google/", "retrieval_mode": "hybrid",
+                                  "question": "Assess Google. Screen the EU, UK and US for AI rules.",
+                                  "as_of": "2026-12-12"}}
+        with (patch.dict(os.environ, env, clear=True),
+              patch("aireg_agent.http_api.database_url", return_value="fixture"),
+              patch("aireg_agent.http_api.IndexHttp"), patch("aireg_agent.http_api.SmartRouter"),
+              patch("aireg_agent.http_api.postgres_runs") as storage,
+              patch("aireg_agent.http_api.execute") as execute,
+              TestClient(app, base_url=self.origin) as client):
+            storage.return_value.__enter__.return_value = (None, None)
+            execute.return_value = {"status": "partial"}
+            self.assertTrue(client.get("/api/demo-session", headers=headers).json()["companyAssessment"])
+            preview = client.post("/api/runs/preview", json=scenario, headers=headers)
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.json()["scope"]["retrievalMode"], "hybrid")
+            start = client.post("/api/runs", json={**scenario, "max_tool_calls": 6}, headers=headers)
+            self.assertEqual(start.status_code, 200)
+            payload = execute.call_args.args[3]
+            self.assertEqual(payload["max_tool_calls"], 3)
+            self.assertEqual(payload["scenario"]["retrieval_mode"], "hybrid")
+            self.assertEqual(payload["synthesis_mode"], "collaborative_model")
+            scenario["scenario"]["retrieval_mode"] = "lexical"
+            start = client.post("/api/runs", json=scenario,
+                                headers={**headers, "idempotency-key": "public-company-keyword"})
+            self.assertEqual(start.status_code, 200)
+            self.assertEqual(execute.call_args.args[3]["scenario"]["retrieval_mode"], "lexical")
+            advance = "/api/runs/" + "0" * 32 + "/advance"
+            self.assertEqual(client.post(advance, json={"revision": 1}, headers=headers).status_code, 200)
+            self.assertEqual(client.post(advance, json={"revision": 1}, headers=self.network).status_code, 403)
 
     def test_networks_are_coarse_hmac_values_and_ipv4_mapped_addresses_cannot_rotate_them(self):
         env = self.config(); secret = env["AIREG_AGENT_WEB_SESSION_SECRET"].encode()

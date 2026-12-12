@@ -47,6 +47,22 @@ class ProductPageTests(unittest.TestCase):
         self.assertEqual(resolve.call_count, 1)
         self.assertEqual(connection.call_count, 1)
 
+    def test_connection_failure_can_try_another_validated_address(self):
+        from unittest.mock import Mock
+
+        failed, healthy = Mock(), Mock()
+        failed.connect.side_effect = ConnectionRefusedError
+        healthy.getresponse.return_value.status = 200
+        healthy.getresponse.return_value.headers.get_content_type.return_value = "text/html"
+        healthy.getresponse.return_value.getheader.side_effect = lambda name, default=None: default
+        healthy.getresponse.return_value.read1.side_effect = [f"<p>{CLAIM}</p>".encode(), b""]
+        with (patch("aireg_agent.product.public_addresses", return_value=["93.184.215.14", "93.184.215.15"]) as resolve,
+              patch("aireg_agent.product.PublicPageConnection", side_effect=[failed, healthy]) as connect):
+            self.assertEqual(read_product_page(URL), (URL, CLAIM))
+        self.assertEqual(resolve.call_count, 1)
+        self.assertEqual([call.args[1] for call in connect.call_args_list], ["93.184.215.14", "93.184.215.15"])
+        failed.request.assert_not_called()
+
     def test_hidden_markup_and_model_invention_do_not_become_facts(self):
         parser = PageText()
         parser.feed(f"<script>untrusted script</script><div style='display: none'>hidden element</div><p>{CLAIM}</p>")

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from aireg_agent.company import browser_company_advance
 from aireg_agent.http_api import app
 from aireg_agent.service import RunError, RunUnavailable
 from aireg_agent.web import COOKIE, cookie_value
@@ -41,7 +42,7 @@ class AgentWebTests(unittest.TestCase):
             page = client.get("/")
             self.assertEqual(page.status_code, 200)
             self.assertIn("Regulatory Research Agent", page.text)
-            self.assertIn("regulatory exposure.", page.text)
+            self.assertIn("Which AI rules should you check?", page.text)
             self.assertIn('href="/how-it-works"', page.text)
             self.assertIn("frame-ancestors 'none'", page.headers["content-security-policy"])
             guide = client.get("/how-it-works", follow_redirects=False)
@@ -51,8 +52,17 @@ class AgentWebTests(unittest.TestCase):
                 self.assertEqual(client.get("/assets/" + filename).status_code, 200)
             self.assertEqual(client.get("/assets/exposure.mjs").status_code, 404)
             replays = client.get("/assets/replays.json").json()
-            self.assertEqual({item["brief"]["status"] for item in replays}, {"completed", "partial"})
-            self.assertTrue(all(item["live"] is False for item in replays))
+            self.assertEqual({item["id"] for item in replays}, {"google-uk", "tesco-uk"})
+            for report in replays:
+                self.assertIn(f'data-starter="{report["id"]}"', page.text)
+                self.assertIs(report["live"], False)
+                self.assertEqual(report["scenario"]["jurisdiction"], "GB")
+                self.assertTrue(report["brief"]["navigation"]["executiveBrief"])
+                for finding in report["brief"]["navigation"]["researchSummary"]:
+                    self.assertTrue(finding["sources"])
+                    for source in finding["sources"]:
+                        self.assertTrue(source["url"].startswith("https://www.legislation.gov.uk/"))
+                        self.assertTrue(source["quote"])
             self.assertEqual(client.get("/api/demo-session").json(), {"enabled": False, "signedIn": False})
             denied = client.post("/api/runs/preview", json=self.scenario,
                 headers={"Authorization": "Bearer " + callers["first"]})
@@ -100,6 +110,24 @@ class AgentWebTests(unittest.TestCase):
             self.assertTrue(second.get("/api/demo-session").json()["signedIn"])
             self.assertEqual(second.delete("/api/demo-session", headers=valid).status_code, 200)
             self.assertEqual(second.get(progress).status_code, 401)
+
+    def test_company_advance_requires_signed_tester_and_same_origin(self):
+        env, passes, callers = self.configurations()
+        env["AIREG_AGENT_ENABLE_EXPANDED_CORPUS"] = "1"
+        env["AIREG_AGENT_ENABLE_COMPANY_ASSESSMENT"] = "1"
+        advance = "/api/runs/" + "0" * 32 + "/advance"
+        valid = {"Origin": self.origin, "Idempotency-Key": "company-fixture"}
+        with (patch.dict(os.environ, env, clear=True),
+              patch("aireg_agent.http_api.invoke",
+                    side_effect=lambda *_: {"companyOnly": browser_company_advance.get()}) as invoke,
+              TestClient(app, base_url=self.origin) as client):
+            self.assertEqual(client.post(advance, json={"revision": 1}, headers=valid).status_code, 401)
+            self.assertTrue(client.post("/api/demo-session", json={"pass": passes["first"]},
+                                        headers=valid).json()["companyAssessment"])
+            self.assertEqual(client.post(advance, json={"revision": 1}).status_code, 403)
+            self.assertEqual(client.post(advance, json={"revision": 1}, headers=valid).json(),
+                             {"companyOnly": True})
+            self.assertEqual(invoke.call_args.args[2], "Bearer " + callers["first"])
 
     def test_browser_research_requires_live_index_and_rejects_unknown_mode(self):
         env, _, callers = self.configurations()

@@ -10,7 +10,9 @@ flowchart TD
     Scope --> Graph[Bounded LangGraph run]
     Graph --> Clarify[Ask for a missing material fact]
     Clarify -->|Authorised reply| Graph
-    Graph --> Index[Read Index evidence]
+    Graph -->|Company URL supplied| Website[Read bounded first-party pages]
+    Website -->|Attributed business context| Graph
+    Graph --> Index[Read official Index evidence]
     Index --> Check[Validate evidence and format cited brief]
     Check --> User
     Graph --> State[(Checkpoint and resume state)]
@@ -54,13 +56,13 @@ visible. The Agent inherits the Index's published coverage.
 behavior. The public Source Index identifies production search coverage. Use
 held-out scenarios and reviewed citations when qualifying new live capabilities.
 
-## AGT-ADR-03 · Separate anonymous demonstrations from paid research
+## AGT-ADR-03 · Bound anonymous live research
 
 **Context and alternatives.** Portfolio readers need an easy entry point and
 a way to inspect the research flow. Options included a sign-in wall for the whole
 site and public access to the live model workflow.
 
-**Decision and consequences.** Offer labelled replays and a link to the source catalogue. Public live chat, when enabled, uses a short-lived browser session and server-side admission limits. Approved tester access is available as a separate mode. Operational traces and source review require their own authorisation. Live chat goes through the Agent and Index. The Agent defaults to hybrid evidence retrieval and
+**Decision and consequences.** Offer prepared UK example reports alongside live company research. Example reports open without a model call. Anonymous live research uses a short-lived browser session and server-side admission limits. It uses the website for business context and official Index evidence for regulatory findings. Public model calls share the service quota and a network-based allowance. The executive PDF requires a brief that passes evidence validation. Approved tester access is available as a separate mode. Operational traces and source review require their own authorisation. Live chat goes through the Agent and Index. The Agent defaults to hybrid evidence retrieval and
 pins the mode through resume. The Index applies its paid search quota and
 can report a lexical fallback when embeddings are unavailable.
 
