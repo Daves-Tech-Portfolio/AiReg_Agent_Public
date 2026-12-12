@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from aireg_agent.evidence import MalformedEvidence, READ_TOOL
 from aireg_agent.expanded import (
-    OFFICIAL_LINK_ONLY, SINGAPORE_REUSE, parse_evidence, research_parts, resolve_jurisdictions, scope_issue,
+    OFFICIAL_LINK_ONLY, READING_CHECKS, SINGAPORE_REUSE, parse_evidence, research_parts, resolve_jurisdictions, scope_issue,
 )
 from aireg_agent.http_api import app
 from aireg_agent.index_http import IndexDenied, IndexHttp, IndexReleaseChanged
@@ -445,6 +445,74 @@ class ExpandedRunTests(unittest.TestCase):
         result, calls = self.run_research({"EU": snapshot([source])}, max_reads=1)
         self.assertEqual(result["brief"]["stopReason"], "tool_budget_exhausted")
         self.assertEqual(len(calls), 1)
+
+    def test_german_hiring_checks_ai_and_privacy_and_names_the_domestic_gap(self):
+        act = "eu-ai-act-02024r1689-20260727-en"
+        annex = {**position(act, "EU", "https://eur-lex.europa.eu/eli/reg/2024/1689/2026-07-27/eng#anx_III"),
+                 "provision": "anx_III", "authority": "regulation"}
+        gdpr = position(EU, "EU", "https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng#art_22", "regulation")
+        privacy = {**gdpr, "provision": "art_22"}
+        recital = {**gdpr, "provision": "rct_71", "url": gdpr["url"].replace("art_22", "rct_71")}
+        responses = {
+            READING_CHECKS["recruitment"]["query"]: snapshot([annex]),
+            READING_CHECKS["automated_hiring"]["query"]: snapshot([recital, privacy]),
+            READING_CHECKS["works_council"]["query"]: snapshot([recital]),
+        }
+        for question in (
+            "We use an AI tool to screen job applications in Germany. Which rules may apply?",
+            "We automatically reject job applicants in Germany using AI. What does the GDPR say about decisions "
+            "without meaningful human review, and which EU AI Act hiring rules should we check?",
+        ):
+            with self.subTest(question=question):
+                result, calls = self.run_research(responses, scenario=expanded_scenario(question=question))
+                self.assertEqual(len(calls), 3)
+                self.assertEqual([body["version"] for body in calls[1:]], [RELEASE, RELEASE])
+                self.assertEqual(result["status"], "partial")
+                brief = result["brief"]["navigation"]
+                self.assertIn("screening or selecting", brief["openingLead"]["lead"])
+                self.assertIn("meaningfully review", brief["openingLead"]["followUp"])
+                self.assertEqual([row["provision"] for finding in brief["findings"] for row in finding["sources"]],
+                                 ["anx_III", "art_22"])
+                self.assertIn("couldn't verify German works-council rules", brief["gaps"][0]["nextStep"])
+
+        responses[READING_CHECKS["automated_hiring"]["query"]] = snapshot([recital])
+        result, _ = self.run_research(responses, scenario=expanded_scenario(question=question))
+        brief = result["brief"]["navigation"]
+        self.assertEqual(brief["gaps"][0]["reason"], "locator_not_indexed")
+        self.assertNotIn("followUp", brief["openingLead"])
+
+        result, calls = self.run_research(responses, scenario=expanded_scenario(question=question), max_reads=1)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(gap["reason"] == "tool_budget_exhausted"
+                            for gap in result["brief"]["navigation"]["gaps"]))
+
+    def test_uk_finance_opens_with_activity_boundary_and_links_both_checks(self):
+        fsma = {**position("uk-fsma-s19-20261210", "GB", "https://www.legislation.gov.uk/ukpga/2000/8/section/19"),
+                "provision": "sec_19"}
+        duaa = {**position("uk-duaa-2025-enacted", "GB", "https://www.legislation.gov.uk/ukpga/2025/18/enacted#section-80"),
+                "provision": "sec_80"}
+        result, calls = self.run_research({
+            READING_CHECKS["finance_perimeter"]["query"]: snapshot([fsma]),
+            READING_CHECKS["finance_automated_decisions"]["query"]: snapshot([duaa]),
+        }, scenario=expanded_scenario(
+            question="I’m building an AI app that helps people in the UK manage their spending. What regulations should I check?"))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["status"], "completed")
+        brief = result["brief"]["navigation"]
+        self.assertIn("spending tracker", brief["openingLead"]["lead"])
+        self.assertIn("regulated activity", brief["openingLead"]["lead"])
+        self.assertIn("only track spending", brief["openingLead"]["followUp"])
+        self.assertEqual(brief["openingLead"]["sources"][0]["url"], fsma["url"])
+        self.assertIn("significant decisions", brief["findings"][1]["lead"])
+        self.assertEqual(brief["findings"][1]["sources"][0]["url"], duaa["url"])
+
+    def test_explicit_provision_and_simple_ai_literacy_stay_single_read(self):
+        for question in ("What does the EU AI Act say about AI literacy?",
+                         "What GDPR Article 22 rules apply to job applicants in Germany?"):
+            with self.subTest(question=question):
+                parts = research_parts(expanded_scenario(question=question))
+                self.assertEqual(len(parts), 1)
+                self.assertNotIn("readingCheck", parts[0])
 
     def test_top_creditworthiness_passage_supplies_a_cited_lead_without_model(self):
         source_id = "eu-ai-act-02024r1689-20260727-en"

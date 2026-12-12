@@ -8,6 +8,8 @@ The Agent helps someone understand which AI regulations and guidance to read for
 
 FastAPI validates the scenario and starts a bounded LangGraph workflow. A checkpoint lets the same run resume after clarification. A read-only tool sends scoped queries to the Index, using hybrid keyword and vector retrieval by default. The Agent pins a run to its first evidence release and checks citation references before presenting the brief. If a product URL is provided, the Agent treats the extracted product context as untrusted input. Regulatory findings depend on the Index evidence.
 
+For supported hiring and UK spending-app questions, the Agent checks separate issues within the same search budget. A German hiring brief can link to AI Act Annex III and GDPR Article 22, ask about meaningful human review, and flag that it could not verify domestic works-council rules. The chat and PDF show the accepted sources and any material gaps.
+
 The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_Public) owns publication and retrieval. The [Evaluation Harness](https://github.com/Daves-Tech-Portfolio/AiReg_Evals_Public) checks workflow behaviour and evidence grounding. See the [Agent architecture](docs/architecture.md), [PDF dependency licences](docs/pdf-export-licenses.txt), and [source notices](SOURCE-NOTICES.md).
 
 ## Architecture decisions

@@ -3,7 +3,7 @@
 import re
 
 from .expanded import (
-    EVIDENCE_GAPS, JURISDICTIONS, OFFICIAL_LINK_NOTICE, READING, expanded_scenario,
+    EVIDENCE_GAPS, JURISDICTIONS, OFFICIAL_LINK_NOTICE, READING, READING_CHECKS, expanded_scenario,
     official_link_citation, official_link_only, research_part, resolve_jurisdictions, unserved_markets,
 )
 from .planning import (
@@ -135,7 +135,9 @@ def model_context(state, *, partial=False):
         "goals": [{
             "goalId": finding["question"],
             **({"jurisdiction": parts[finding["question"]]["jurisdiction"],
-                "question": None if partial else redact_reported_text(parts[finding["question"]]["question"])}
+                "question": None if partial else redact_reported_text(
+                    scenario["question"] if parts[finding["question"]].get("readingCheck")
+                    else parts[finding["question"]]["question"])}
                if historical else {}),
             "evidence": [{"id": i, "text": row["text"], "provision": row["provision"],
                           **({key: row[key] for key in ("sourceId", "sourceTitle", "jurisdiction", "edition", "authority")}
@@ -314,9 +316,11 @@ def expanded_navigation_view(state):
     reason = state["stop_reason"]
     commentary = state.get("commentary", {})
     findings = []
+    leads = []
     for finding in state["findings"]:
         goal = finding["question"]
         part = research_part(state, goal)
+        check = READING_CHECKS.get(part.get("readingCheck"), {})
         jurisdiction = part["jurisdiction"]
         market = JURISDICTIONS[jurisdiction][0]
         model = {} if any(official_link_only(row) for row in finding["evidence"]) else commentary.get(goal, {})
@@ -327,12 +331,21 @@ def expanded_navigation_view(state):
             **({"quote": row["text"]} if not official_link_only(row) else {})} for row in finding["evidence"]]
         sources = [official_link_citation(source) if official_link_only(source) else source for source in sources]
         link_only = all(official_link_only(source) for source in sources)
+        # A reading lead is published only after the expected provision was
+        # accepted from the pinned Index release.
+        lead_sources = [source for source in sources if source["sourceId"] in check.get("sources", ())
+                        and source["provision"].split("/", 1)[0] == check.get("provision")]
+        lead = {key: check[key] for key in ("lead", "followUp") if key in check} if lead_sources else {}
+        if lead:
+            leads.append({**lead, "sources": [{key: value for key, value in source.items() if key != "quote"}
+                                              for source in lead_sources]})
         findings.append({
-            "goalId": goal, "jurisdiction": jurisdiction, "title": market,
-            **({"question": part["question"]} if part["question"] != state["scenario"].get("question") else {}),
+            "goalId": goal, "jurisdiction": jurisdiction, "title": check.get("title", market),
+            **({"question": part["question"]} if not check and part["question"] != state["scenario"].get("question") else {}),
+            **lead,
             "commentaryMode": "model" if model else "template",
             **(model or {
-                "commentary": (OFFICIAL_LINK_NOTICE if link_only else
+                "commentary": (OFFICIAL_LINK_NOTICE if link_only else lead.get("lead") or
                                f"Open the links for {market} and check whether the rules cover what your AI does."),
                 "factRefs": [], "evidenceRefs": list(range(len(sources))),
             }),
@@ -343,14 +356,20 @@ def expanded_navigation_view(state):
     gaps = []
     for goal in state.get("research_plan", ()):
         part = research_part(state, goal)
+        check = READING_CHECKS.get(part.get("readingCheck"), {})
         jurisdiction = part["jurisdiction"]
         gap = state.get("market_gaps", {}).get(goal) or (reason if goal not in covered else None)
         if gap:
-            gaps.append({"goalId": goal, "jurisdiction": jurisdiction, "title": JURISDICTIONS[jurisdiction][0],
-                         **({"question": part["question"]} if part["question"] != state["scenario"].get("question") else {}),
+            coverage_gap = (check.get("gap") if gap in {"instrument_coverage_missing", "instrument_outside_scope",
+                                                         "no_eligible_sources", "insufficient_coverage"} else None)
+            if check.get("provision") and gap == "locator_not_indexed":
+                coverage_gap = "We couldn't verify the key provision for this issue in the searchable sources."
+            gaps.append({"goalId": goal, "jurisdiction": jurisdiction,
+                         "title": check.get("title", JURISDICTIONS[jurisdiction][0]),
+                         **({"question": part["question"]} if not check and part["question"] != state["scenario"].get("question") else {}),
                          "reason": gap, "readingLeads": [],
                          **state.get("locator_scopes", {}).get(goal, {}),
-                         "nextStep": EVIDENCE_GAPS.get(gap, "We did not find an official source for this part of your question.")})
+                         "nextStep": coverage_gap or EVIDENCE_GAPS.get(gap, "We did not find an official source for this part of your question.")})
     if reason and not gaps and not findings:
         gaps.append({"goalId": "scope", "reason": reason, "readingLeads": [],
                      "nextStep": READING.get(reason, "Check the country and date you want to research, then try again.")})
@@ -366,6 +385,13 @@ def expanded_navigation_view(state):
     understanding = ("You want to know which rules could apply in "
                      + ", ".join(markets) + ".") if markets else None
     opening_lead = creditworthiness_lead(findings, state["scenario"].get("question", ""))
+    if leads:
+        follow_up = next((lead["followUp"] for lead in leads if "followUp" in lead), None)
+        opening_lead = {
+            "lead": " ".join(lead["lead"] for lead in leads),
+            "sources": [source for lead in leads for source in lead["sources"]],
+            **({"followUp": follow_up} if follow_up else {}),
+        }
     return {"contract": NAVIGATION_CONTRACT, "mode": mode,
             **({"openingLead": opening_lead} if opening_lead else {}),
             "historicalEvidenceOnly": True, "overview": overview, "findings": findings, "gaps": gaps,

@@ -7,6 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .expanded import (
+    READING_CHECKS,
     EVIDENCE_GAPS, OFFICIAL_LINK_NOTICE, OFFICIAL_LINK_ONLY, READING, expanded_scenario, goal_label, names_official_instrument,
     official_link_citation, official_link_only,
     ResearchPart, research_part, research_parts, resolve_jurisdictions, scope_issue, scope_view, unserved_markets,
@@ -348,6 +349,12 @@ def retrieve_expanded(state, index):
         evidence = [row for row in evidence if names_official_instrument(row["sourceTitle"], title)]
         if not evidence:
             reason = reason or "instrument_coverage_missing"
+    check = READING_CHECKS.get(part.get("readingCheck"), {})
+    if check.get("provision"):
+        evidence = [row for row in evidence if row["sourceId"] in check["sources"]
+                    and row["provision"].split("/", 1)[0] == check["provision"]]
+        if not evidence:
+            reason = reason or "locator_not_indexed"
     if not expected and not locators["requestedLocators"]:
         # Give each retrieved instrument room before spending the context on
         # more sections of the same one.

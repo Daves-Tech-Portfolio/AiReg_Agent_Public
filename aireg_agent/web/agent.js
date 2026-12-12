@@ -156,6 +156,7 @@ function cite(citations, target, label = 'Official source', compact = false) {
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !hosts?.includes(url.hostname)) continue;
     const card = el('div', undefined, 'source');
     const locator = citation.provision?.replace(/^art_/, 'Article ').replace(/^sec_/, 'Section ').replace(/^anx_/, 'Annex ').replace(/^para_/, 'Paragraph ')
+      .replace(/^rct_/, 'Recital ')
       .replace(/^cfr_(\d+)_(\d+)_(\d+[a-z]?)$/, '$1 CFR § $2.$3');
     const name = compact ? citation.sourceTitle || label : label;
     const link = el('a', name + (locator ? ' · ' + locator : ''));

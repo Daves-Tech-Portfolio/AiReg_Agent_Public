@@ -156,6 +156,7 @@ EVIDENCE_GAPS = {
     "locator_not_indexed": "We didn’t find the section you asked about in our sources.",
     "insufficient_coverage": "We didn’t find an official source that answers this part of your question.",
     "evidence_unavailable": "We couldn’t check the official sources right now. Try again shortly.",
+    "tool_budget_exhausted": "This check was skipped because the brief reached its search limit. You can ask about it separately.",
     "source_update_pending_review": "We’re checking an update to this source. Use the official website to see the latest version.",
     "source_withdrawn": "This version of the rules had been withdrawn by the date you selected.",
 }
@@ -208,6 +209,53 @@ class ResearchPart(TypedDict):
     jurisdiction: str
     question: str
     namedInstrument: NotRequired[str]
+    readingCheck: NotRequired[str]
+
+
+READING_CHECKS = {
+    "recruitment": {
+        "query": "EU AI Act Annex III recruitment and selection of people, analysing and filtering job applications",
+        "sources": ("eu-ai-act-02024r1689-20260727-en", "eu-ai-act-32024r1689-oj-en"),
+        "provision": "anx_III",
+        "title": "AI in recruitment",
+        "lead": ("The EU AI Act lists AI used to filter job applications as a high-risk recruitment use case. "
+                 "Start by checking what role the tool plays in screening or selecting applicants."),
+    },
+    "automated_hiring": {
+        "query": "GDPR Article 22 solely automated decisions about job applicants",
+        "sources": ("eu-gdpr-32016r0679-oj-en",),
+        "provision": "art_22",
+        "title": "Automated decisions about applicants",
+        "lead": ("Check GDPR Article 22 if the tool can reject applicants through a solely automated decision "
+                 "with a legal or similarly significant effect."),
+        "followUp": "Does a person meaningfully review and have the power to change a rejection before it takes effect?",
+    },
+    "works_council": {
+        "query": "Works Constitution Act Germany works council involvement in AI-assisted recruitment selection guidelines",
+        "instrument": "Works Constitution Act",
+        "title": "German works-council rules",
+        "gap": ("We couldn't verify German works-council rules in the searchable sources. "
+                "Check the German Works Constitution Act separately if a works council is involved."),
+    },
+    "finance_perimeter": {
+        "query": "Financial Services and Markets Act 2000 Section 19 regulated activities authorisation",
+        "sources": ("uk-fsma-s19-20261210",),
+        "provision": "sec_19",
+        "title": "Financial services authorisation",
+        "lead": ("Start with what the app does. A spending tracker, an app that recommends financial products and a "
+                 "service that arranges them raise different questions. Use FSMA section 19 to check the authorisation "
+                 "boundary if the app carries on a regulated activity."),
+        "followUp": "Does the app only track spending, or does it also recommend products, arrange them or make decisions about customers?",
+    },
+    "finance_automated_decisions": {
+        "query": "Data Use and Access Act Section 80 significant automated decisions about customers",
+        "sources": ("uk-duaa-2025-enacted",),
+        "provision": "sec_80",
+        "title": "Automated decisions about customers",
+        "lead": ("Read the UK automated-decision rules if the app makes significant decisions about a person "
+                 "without meaningful human involvement. Check separately how the app handles personal data."),
+    },
+}
 
 
 def unfamiliar_instrument(question):
@@ -306,7 +354,29 @@ def compound_parts(scenario, scopes):
 
 def research_parts(scenario) -> list[ResearchPart]:
     scopes = resolve_jurisdictions(scenario)
-    return compound_parts(scenario, scopes) or [
+    compound = compound_parts(scenario, scopes)
+    if compound:
+        return compound
+    question = scenario["question"]
+    checks = ()
+    if not (scenario.get("source_id") or scenario.get("authority") or LOCATOR.search(question)):
+        names_ai_act = bool(re.search(r"\b(?:AI Act|Artificial Intelligence Act)\b", question, re.I))
+        names_gdpr = bool(re.search(r"\b(?:GDPR|General Data Protection Regulation)\b", question, re.I))
+        if (scopes == ["EU"] and re.search(r"\b(?:job applications?|job applicants?|cv screening|recruitment)\b", question, re.I)
+                and names_ai_act == names_gdpr and not unfamiliar_instrument(question)):
+            checks = ("recruitment", "automated_hiring")
+            if re.search(r"\b(?:Germany|German)\b", question, re.I):
+                checks += ("works_council",)
+        elif (scopes == ["GB"] and re.search(r"\b(?:spending|budgeting|budget app|personal finance app)\b", question, re.I)
+              and not INSTRUMENT.search(question) and not unfamiliar_instrument(question)):
+            checks = ("finance_perimeter", "finance_automated_decisions")
+    if checks:
+        return [{
+            "id": f"{scopes[0]}:{number}", "jurisdiction": scopes[0], "readingCheck": key,
+            "question": READING_CHECKS[key]["query"],
+            **({"namedInstrument": instrument} if (instrument := READING_CHECKS[key].get("instrument")) else {}),
+        } for number, key in enumerate(checks, 1)]
+    return [
         make_part(market, market, market_keywords(scenario["question"], market))
         for market in scopes
     ]
