@@ -10,7 +10,7 @@ FastAPI validates the scenario and starts a bounded LangGraph workflow. A checkp
 
 For supported hiring and UK spending-app questions, the Agent checks separate issues within the same search budget. A German hiring brief can link to AI Act Annex III and GDPR Article 22, ask about meaningful human review, and flag that it could not verify domestic works-council rules. The chat and PDF show the accepted sources and any material gaps.
 
-The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_Public) owns publication and retrieval. The [Evaluation Harness](https://github.com/Daves-Tech-Portfolio/AiReg_Evals_Public) checks workflow behaviour and evidence grounding. See the [Agent architecture](docs/architecture.md), [PDF dependency licences](docs/pdf-export-licenses.txt), and [source notices](SOURCE-NOTICES.md).
+The [Regulatory Index](https://github.com/Daves-Tech-Portfolio/AiReg_RAG-system_Public) owns publication and retrieval. The [retrieval benchmark](https://airegragsystem.vercel.app/how-it-works#retrieval-benchmark) reports provision retrieval. The separate evaluation harness checks workflow behaviour and evidence grounding. See the [Agent architecture](docs/architecture.md), [PDF dependency licences](docs/pdf-export-licenses.txt), and [source notices](SOURCE-NOTICES.md).
 
 ## Architecture decisions
 
