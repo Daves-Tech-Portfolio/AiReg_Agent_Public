@@ -54,7 +54,7 @@ h3 { font-size: 1.12rem; letter-spacing: -.016em; margin: .85rem 0 .5rem; }
 
 .composer, .tester-access { max-width: 44rem; margin-inline: auto; }
 .intro .research { text-align: left; margin-bottom: 1rem; }
-.chat-open .composer > .starters, .chat-open #recorded-examples { display: none; }
+.chat-open .composer > .starters, .chat-open #recorded-examples:not(.recovery-examples) { display: none; }
 #result-status[data-working] { display: flex; align-items: center; gap: .65rem; }
 #result-status[data-working]::before {
   content: "";

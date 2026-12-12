@@ -52,10 +52,12 @@ const modelNotices = {
 const inProgress = new Set(['prepared', 'running', 'reconnecting']);
 const problems = {
   403: 'This session cannot access that operation.',
-  409: 'The research request was interrupted. You can retry it here.',
+  409: 'The Agent couldn’t continue with the current state of this research. Retry the interrupted request.',
   422: 'Check the scenario fields and try again.',
   429: 'We’ve reached our request limit. Try again in a little while.',
-  503: 'Live research is temporarily unavailable. You can still explore a recorded example.',
+  502: 'The research service sent an incomplete response. Retry the request.',
+  503: 'The research service couldn’t handle this request right now. Try again shortly.',
+  504: 'The research service took too long to respond. Retry to check whether research can continue.',
 };
 let replays = [];
 let signedIn = false;
@@ -816,15 +818,30 @@ function connectSession() {
 }
 
 function showSessionError(error) {
-  byId('session-note').textContent = error.code === 429 ? message(error) : problems[503];
+  byId('session-note').textContent = 'Live research couldn’t connect. ' + message(error);
+}
+
+function appendExampleAction(target) {
+  const examples = byId('recorded-examples');
+  if (!replays.length) return;
+  target.append(action('View example reports', () => {
+    examples.classList.add('recovery-examples');
+    examples.open = true;
+    examples.querySelector('summary').focus();
+  }));
 }
 
 async function request(path, { method = 'GET', body, key, cache } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key) headers['Idempotency-Key'] = key;
-  const response = await fetch(path, { method, headers, cache, credentials: 'same-origin',
-    body: body === undefined ? undefined : JSON.stringify(body) });
+  let response;
+  try {
+    response = await fetch(path, { method, headers, cache, credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new Error('Your browser couldn’t reach the research service. Check your connection and retry.');
+  }
   if (!response.ok) {
     if (response.status === 401 && signedIn) {
       sessionState({ enabled: liveEnabled, signedIn: false, publicAccess, testerAccess, expandedCorpus });
@@ -1014,6 +1031,7 @@ function scenarioFromForm() {
 }
 
 function showLive() {
+  byId('recorded-examples').classList.remove('recovery-examples');
   byId('main').classList.add('chat-open');
   byId('research').hidden = false;
   byId('research-title').textContent = 'Conversation';
@@ -1032,7 +1050,7 @@ function archiveConversation() {
   if (!turns.childElementCount && !active?.result?.brief) return;
   const previous = el('div', undefined, 'conversation-previous');
   previous.append(...turns.children);
-  if (active?.result?.brief) {
+  if (active?.result?.brief && !active.result.reportIssue) {
     renderChatReport(active.result.brief, previous, active.result.scenarioContext?.requestedAsOf, active.status);
   }
   byId('conversation-history').append(previous);
@@ -1128,15 +1146,18 @@ function renderRun(run) {
   }
   if (run.result?.reportIssue) {
     const messages = {
-      model_request_limit: 'The AI research limit has been reached for this period. No executive brief was generated. Try again later.',
-      model_monthly_limit: 'The AI research budget for this month has been reached. No executive brief was generated.',
-      model_budget_limit: 'The AI research spending limit has been reached. No executive brief was generated.',
-      model_unavailable: 'The AI service is temporarily unavailable. No executive brief was generated. Try again later.',
-      model_output_rejected: 'The AI response did not pass the evidence checks. No executive brief was generated.',
-      evidence_unavailable: 'There was not enough verified evidence to prepare an executive brief. Try a more specific use case or market.',
+      model_request_limit: 'The AI service reached its request limit before finishing the brief. Try again later.',
+      model_monthly_limit: 'This month’s AI budget has been used. Live executive briefs can resume when the budget resets.',
+      model_budget_limit: 'The AI service reached its spending limit while preparing the brief. Try again when live research resumes.',
+      model_unavailable: 'The AI service couldn’t finish writing the brief. Start a new chat to try again later.',
+      model_output_rejected: 'The Agent couldn’t verify the written brief against its official sources. Try a more specific question about one use case or market.',
+      evidence_unavailable: (run.result.events ?? []).includes('tool_unavailable')
+        ? 'The Agent couldn’t complete a check of the official sources. Try again shortly.'
+        : 'The Agent couldn’t verify enough official evidence for this question. Try naming the AI activity and one market.',
     };
-    setStatus(messages[run.result.reportIssue] ?? 'No executive brief was generated.');
+    setStatus(messages[run.result.reportIssue] ?? 'The Agent couldn’t finish the executive brief. Try again with a more specific question.');
     output.append(action('New chat', newChat));
+    appendExampleAction(output);
     syncComposer();
     return;
   }
@@ -1215,6 +1236,7 @@ function renderRun(run) {
     actions.append(cancel);
   }
   if (run.retry) actions.append(retryButton(run.retry, run.retryAt));
+  if (run.error) appendExampleAction(actions);
   if (['completed', 'partial', 'cancelled', 'unavailable'].includes(run.status) ||
       (run.error && !run.submitting)) actions.append(action('New chat', newChat));
   if (actions.children.length && !actions.parentElement) output.append(actions);
@@ -1435,12 +1457,13 @@ async function reviewScenario(scenario, previous, topic) {
     scopeView(preview, scenario, topic);
   } catch (error) {
     if (selectedScope === scenario) {
-      setStatus(message(error));
+      setStatus('Research stopped while checking the scope of your question. ' + message(error));
       if (!error.code || error.code === 429 || error.code >= 500) {
         output.append(retryButton(() => void reviewScenario(scenario, previous, topic),
           Date.now() + (error.retry || 0) * 1000));
       }
       output.append(action('New chat', newChat));
+      appendExampleAction(output);
     }
   } finally {
     checkingScope = false;
@@ -1508,7 +1531,11 @@ async function sendMessage() {
     try {
       await connectSession();
     } catch (error) {
+      showLive();
       showSessionError(error);
+      setStatus('Research couldn’t start because the live session didn’t connect. Your question is still in the chat box.');
+      output.append(retryButton(() => void sendMessage(), Date.now() + (error.retry || 0) * 1000));
+      appendExampleAction(output);
       byId('session-note').focus();
       return;
     }
