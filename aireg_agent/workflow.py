@@ -6,14 +6,17 @@ from typing import Literal, NotRequired, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from .company import (company_parts, company_profile, company_review, company_suggestions, requested_company_screen,
+                      screen_company_footprint, uk_insurance_scope)
+
 from .expanded import (
-    READING_CHECKS,
+    JURISDICTIONS, READING_CHECKS,
     EVIDENCE_GAPS, OFFICIAL_LINK_NOTICE, OFFICIAL_LINK_ONLY, READING, expanded_scenario, goal_label, names_official_instrument,
     official_link_citation, official_link_only,
     ResearchPart, research_part, research_parts, resolve_jurisdictions, scope_issue, scope_view, unserved_markets,
 )
 from .index_http import IndexDenied, IndexNotCurrent, IndexReleaseChanged, IndexUnavailable
-from .navigation import COLLABORATIVE_MODES, FRESHNESS_STOPS, expanded_navigation_view, model_context, navigation_view
+from .navigation import SUMMARY_KEY, COLLABORATIVE_MODES, FRESHNESS_STOPS, expanded_navigation_view, model_context, navigation_view
 from .product import product_selection
 from .planning import (
     FOLLOW_UP_ACTIONS, MAX_MODEL_PLANNING_CALLS, MAX_TOOL_CALLS, ResearchGoal, ScenarioFacts,
@@ -36,6 +39,7 @@ from .evidence import (
 GRAPH_VERSION = "agent.graph.v4"
 LEGACY_EXPANDED_GRAPH_VERSION = "agent.graph.expanded.v1"
 EXPANDED_GRAPH_VERSION = "agent.graph.expanded.v2"
+COMPANY_GRAPH_VERSION = "agent.graph.company.v1"
 QUESTION = {
     "field": "organisation_role",
     "prompt": "Is the organisation a provider, a deployer, or is its role unknown?",
@@ -43,6 +47,7 @@ QUESTION = {
 }
 Role = Literal["provider", "deployer", "unknown"]
 MAX_EVIDENCE_BYTES = 8_000
+MAX_COMPANY_EVIDENCE_BYTES = 18_000
 MAX_ANSWER_LEAD_CHARS = 500
 SAFE_EVENTS = frozenset({
     "run_started", "scope_checked", "questions_planned", "clarification_requested",
@@ -53,6 +58,7 @@ SAFE_EVENTS = frozenset({
     "model_monthly_limit", "model_budget_limit", "model_request_limit",
     "model_output_rejected", "question_outside_supported_goals", "run_finished", "run_cancelled",
     "product_read", "product_unavailable", "product_reviewed",
+    "company_profile_ready", "company_scope_reviewed",
 })
 
 
@@ -71,6 +77,8 @@ class Scenario(TypedDict):
     source_id: NotRequired[str]
     authority: NotRequired[str]
     product_url: NotRequired[str]
+    company_assessment: NotRequired[bool]
+    company_url: NotRequired[str]
 
 
 class Finding(TypedDict):
@@ -85,6 +93,11 @@ class State(TypedDict):
     synthesis_mode: Literal["fixtures", "smartrouter_fixture", "smartrouter_index", "collaborative", "collaborative_model"]
     commentary: NotRequired[dict]
     product_context: NotRequired[dict]
+    company_profile: NotRequired[dict]
+    company_review: NotRequired[dict]
+    company_matrix: NotRequired[list[dict]]
+    company_continued: NotRequired[bool]
+    report_issue: NotRequired[str]
     extracts: dict
     expires_at: int
     scenario: Scenario
@@ -113,6 +126,8 @@ class State(TypedDict):
 
 
 def graph_version(scenario):
+    if scenario.get("company_assessment"):
+        return COMPANY_GRAPH_VERSION
     return EXPANDED_GRAPH_VERSION if expanded_scenario(scenario) else GRAPH_VERSION
 
 
@@ -140,6 +155,48 @@ def confirm_product(state):
             "events": [*state["events"], "product_reviewed"]}
 
 
+def read_company(state, profile):
+    scenario = state["scenario"]
+    read = profile or (lambda _run, url, question: company_profile(url, question))
+    result = read(state["run_id"], scenario.get("company_url"), scenario["question"])
+    result["suggestedMarkets"] = company_suggestions(result, scenario["question"], scenario.get("jurisdictions"))
+    if len(result["suggestedMarkets"]) == 1:
+        supplied = scenario.get("facts", {})
+        reported = re.search(r"\b(?:we|our (?:company|business))\s+us(?:e|es)\s+([^?!.]{1,130})",
+                             scenario["question"], re.I)
+        from .navigation import public_prose
+        result["reportedInputs"] = {key: value for key, value in (
+            ("activity", supplied.get("system_purpose") or (reported[1].strip() if reported else None)),
+            ("people", supplied.get("affected_people")),
+        ) if public_prose(value, 130)}
+    for proposed in result.get("scopeProposals", []):
+        name = proposed["market"]
+        if len(result["suggestedMarkets"]) < 3 and name.casefold() not in {
+            market.casefold() for market in result["suggestedMarkets"]
+        }:
+            result["suggestedMarkets"].append(name)
+    events = [*state["events"], "company_profile_ready",
+              *([result["profileWarning"]] if result.get("profileWarning") else [])]
+    if uk_insurance_scope(result, scenario["question"], result["suggestedMarkets"]):
+        result["decisionFocus"] = "uk_insurance"
+        return {"company_profile": result, "events": events}
+    if codes := requested_company_screen(scenario["question"]):
+        markets = [{"name": JURISDICTIONS[code][0], "activity": "", "people": "", "decision": ""}
+                   for code in codes]
+        return {"company_profile": result, "events": events,
+                "company_review": {"markets": markets, "corrections": "",
+                                   "screen_footprint": True, "requested_only": True}}
+    return {"company_profile": result, "events": events}
+
+
+def confirm_company(state):
+    answer = company_review(interrupt({"field": "company_scope"}))
+    if answer.get("screen_footprint") and state["company_profile"].get("decisionFocus") == "uk_insurance":
+        if requested_company_screen(state["scenario"]["question"]) and answer["markets"]:
+            answer = {**answer, "requested_only": True}
+    return {"company_review": answer, "events": [*state["events"], "company_scope_reviewed"]}
+
+
 def clarify(state: State) -> dict:
     role = state["role"]
     events = state["events"]
@@ -163,6 +220,26 @@ def needs_role(scenario, questions):
 def plan(state: State) -> dict:
     if expanded_scenario(state["scenario"]):
         scenario = state["scenario"]
+        if scenario.get("company_assessment"):
+            review = state["company_review"]
+            if review.get("screen_footprint"):
+                parts, matrix = screen_company_footprint(
+                    state["company_profile"], review, executive=executive_company_run(state))
+            else:
+                parts, matrix = company_parts(
+                    review, scenario["question"], insurance=state["company_profile"].get("decisionFocus") == "uk_insurance",
+                )
+            budget = min(state["remaining_calls"], MAX_TOOL_CALLS)
+            goals = [part["id"] for part in parts[:budget]]
+            if review.get("screen_footprint"):
+                for row in matrix:
+                    if not any(goal in goals for goal in row["goalIds"]):
+                        row["status"] = "not_screened"
+            return {"questions": goals, "research_plan": [part["id"] for part in parts],
+                    "research_parts": {part["id"]: part for part in parts}, "company_matrix": matrix,
+                    "remaining_calls": len(goals),
+                    "stop_reason": None if goals else "insufficient_coverage",
+                    "events": [*state["events"], "questions_planned"]}
         if issue := scope_issue(scenario):
             return {"stop_reason": issue, "events": [*state["events"], "scope_checked"]}
         parts = {} if state["graph_version"] == LEGACY_EXPANDED_GRAPH_VERSION else {
@@ -319,17 +396,24 @@ def retrieve_expanded(state, index):
                "read_attempts": {**state.get("read_attempts", {}), goal: 1}}
     history = state["events"]
     pin = state.get("index_pin")
+    check = READING_CHECKS.get(part.get("readingCheck"), {})
     try:
         if index is None or index.origin != state["index_origin"]:
             raise IndexUnavailable
         context = state.get("product_context", {})
         product_facts = [fact["text"] for fact in context["facts"]] if context.get("status") == "confirmed" else []
-        evidence, release, expected, mode, reason, locators = index.search_expanded(
-            READ_TOOL, part["question"], jurisdiction, as_of=research_date(scenario),
-            retrieval_mode=scenario.get("retrieval_mode", "hybrid"), pin=pin,
-            source_id=scenario.get("source_id"), authority=scenario.get("authority"),
-            **({"confirmed_product": product_facts} if product_facts else {}),
-        )
+        options = {"as_of": research_date(scenario), "retrieval_mode": scenario.get("retrieval_mode", "hybrid"),
+                   "pin": pin, "source_id": scenario.get("source_id"), "authority": scenario.get("authority")}
+        if part.get("readingCheck", "").startswith("insurance_"):
+            options["source_id"] = options["source_id"] or check["sources"][0]
+        if product_facts:
+            options["confirmed_product"] = product_facts
+        if scenario.get("company_assessment") and (company_search := getattr(index, "company_search", None)):
+            evidence, release, expected, mode, reason, locators = company_search(
+                state["run_id"], goal, READ_TOOL, part["question"], jurisdiction, **options)
+        else:
+            evidence, release, expected, mode, reason, locators = index.search_expanded(
+                READ_TOOL, part["question"], jurisdiction, **options)
     except IndexDenied:
         return {**updated, "stop_reason": "policy_denied", "findings": [], "coverage": {},
                 "events": [*history, "tool_denied"]}
@@ -337,7 +421,7 @@ def retrieve_expanded(state, index):
         return {**updated, "stop_reason": "inconsistent_evidence", "findings": [], "coverage": {},
                 "events": [*history, "evidence_rejected"]}
     except (TimeoutError, IndexUnavailable):
-        return {**updated, "stop_reason": "evidence_unavailable",
+        return {**updated, **({} if scenario.get("company_assessment") else {"stop_reason": "evidence_unavailable"}),
                 "market_gaps": {**state.get("market_gaps", {}), goal: "evidence_unavailable"},
                 "events": [*history, "tool_unavailable"]}
     if pin and tuple(pin) != tuple(release):
@@ -349,7 +433,6 @@ def retrieve_expanded(state, index):
         evidence = [row for row in evidence if names_official_instrument(row["sourceTitle"], title)]
         if not evidence:
             reason = reason or "instrument_coverage_missing"
-    check = READING_CHECKS.get(part.get("readingCheck"), {})
     if check.get("provision"):
         evidence = [row for row in evidence if row["sourceId"] in check["sources"]
                     and row["provision"].split("/", 1)[0] == check["provision"]]
@@ -367,7 +450,8 @@ def retrieve_expanded(state, index):
     previous = sum(len(row["text"].encode()) for finding in state["findings"] for row in finding["evidence"]
                    if not official_link_only(row))
     # Leave room for later markets and keep all selected quotations intact.
-    budget = (MAX_EVIDENCE_BYTES - previous) // (1 + len(remaining))
+    ceiling = MAX_COMPANY_EVIDENCE_BYTES if scenario.get("company_assessment") else MAX_EVIDENCE_BYTES
+    budget = (ceiling - previous) // (1 + len(remaining))
     selected = []
     cited = set()
     named_sources = {source for group in expected for source in group}
@@ -409,11 +493,11 @@ def cancellation(state: State) -> dict:
             "events": [*state["events"], "run_cancelled"]}
 
 
-def after_plan(state: State) -> Literal["__end__", "finish", "clarify", "refine", "retrieve"]:
+def after_plan(state: State) -> Literal["__end__", "finish", "clarify", "refine", "retrieve", "company_write"]:
     if state["status"] == "cancelled":
         return END
     if state["stop_reason"]:
-        return "finish"
+        return "company_write" if state["scenario"].get("company_assessment") else "finish"
     if needs_role(state["scenario"], state["questions"]):
         return "clarify"
     return after_clarify(state)
@@ -427,9 +511,15 @@ def after_clarify(state: State) -> Literal["__end__", "refine", "retrieve"]:
     return "retrieve"
 
 
-def next_step(state: State) -> Literal["__end__", "retrieve", "refine", "review", "finish"]:
+def next_step(state: State) -> Literal["__end__", "retrieve", "refine", "review", "finish", "company_continue", "company_write"]:
     if state["status"] == "cancelled":
         return END
+    if state["scenario"].get("company_assessment"):
+        if state["stop_reason"] or not state["questions"]:
+            return "company_write"
+        if len(state.get("read_attempts", {})) >= 3 and not state.get("company_continued"):
+            return "company_continue"
+        return "retrieve"
     if state["stop_reason"]:
         return "finish"
     if expanded_scenario(state["scenario"]):
@@ -451,10 +541,21 @@ def after_review(state: State) -> Literal["__end__", "retrieve", "finish"]:
     return "retrieve" if state["questions"] else "finish"
 
 
+def executive_company_run(state):
+    review = state.get("company_review", {})
+    return (state["scenario"].get("company_assessment") is True
+            and state["synthesis_mode"] == "collaborative_model"
+            and bool(review.get("markets") or review.get("screen_footprint")))
+
+
 def finish_run(state: State, synthesize, comment=None) -> dict:
     reason = state["stop_reason"]
     if expanded_scenario(state["scenario"]):
-        if not reason and (state.get("market_gaps") or unserved_markets(state["scenario"])):
+        incomplete_company = state["scenario"].get("company_assessment") and (
+            any(row.get("status") for row in state.get("company_matrix", []))
+            or any(goal not in state.get("coverage", {}) for goal in state.get("research_plan", [])))
+        if not reason and (state.get("market_gaps") or incomplete_company or
+                           (not state["scenario"].get("company_assessment") and unserved_markets(state["scenario"]))):
             reason = "insufficient_coverage"
     else:
         if not reason and state["role"] == "unknown":
@@ -480,6 +581,9 @@ def finish_run(state: State, synthesize, comment=None) -> dict:
             reason = "model_output_invalid"
             events = [*events, "model_output_rejected"]
     commentary = {}
+    executive = executive_company_run(state)
+    missing_commentary = False
+    report_issue = "evidence_unavailable" if executive and not state["findings"] else None
     if state["synthesis_mode"] == "collaborative_model" and state["findings"] and reason not in (
         FRESHNESS_STOPS | {"policy_denied", "inconsistent_evidence"}
     ):
@@ -489,17 +593,29 @@ def finish_run(state: State, synthesize, comment=None) -> dict:
                 if comment is None:
                     raise ModelUnavailable
                 commentary = comment(state["run_id"], context)
+                if executive and not commentary.get(SUMMARY_KEY, {}).get("paragraphs"):
+                    raise ModelOutputInvalid
                 events = [*events, "synthesis_verified"]
                 if expanded_scenario(state["scenario"]) and any(
                     goal["goalId"] not in commentary for goal in context["goals"]
                 ):
+                    missing_commentary = executive
                     events = [*events, "model_output_rejected"]
             except ModelUnavailable as error:
                 events = [*events, error.event]
+                if executive:
+                    report_issue = error.event
             except ModelOutputInvalid:
                 events = [*events, "model_output_rejected"]
+                if executive:
+                    report_issue = "model_output_rejected"
+    if executive and not report_issue and not commentary.get(SUMMARY_KEY, {}).get("paragraphs"):
+        report_issue = "evidence_unavailable"
+    if report_issue:
+        commentary = {}
     return {
-        "status": "partial" if reason else "completed",
+        "status": "partial" if reason or report_issue or missing_commentary else "completed",
+        **({"report_issue": report_issue} if report_issue else {}),
         "stop_reason": reason,
         "extracts": extracts,
         **({"commentary": commentary} if state["synthesis_mode"] in COLLABORATIVE_MODES else {}),
@@ -507,7 +623,8 @@ def finish_run(state: State, synthesize, comment=None) -> dict:
     }
 
 
-def compile_workflow(checkpointer, synthesize=None, index=None, planner=None, cancelled=None, *, comment=None, product=None):
+def compile_workflow(checkpointer, synthesize=None, index=None, planner=None, cancelled=None, *,
+                     comment=None, product=None, company=None):
     graph = StateGraph(State)
 
     def monitored(name, node):
@@ -539,8 +656,22 @@ def compile_workflow(checkpointer, synthesize=None, index=None, planner=None, ca
     graph.add_node("finish", monitored("finish", lambda state: finish_run(state, synthesize, comment)))
     graph.add_node("read_product", monitored("read_product", lambda state: read_product(state, product)))
     graph.add_node("confirm_product", monitored("confirm_product", confirm_product))
+    graph.add_node("read_company", monitored("read_company", lambda state: read_company(state, company)))
+    graph.add_node("confirm_company", monitored("confirm_company", confirm_company))
+    graph.add_node("company_screen_start", monitored("company_screen_start", lambda state: {
+        "events": [*state["events"], "company_scope_reviewed"],
+    }))
+    graph.add_node("company_continue", monitored("company_continue", lambda _: {"company_continued": True}))
+    graph.add_node("company_write", monitored("company_write", lambda state: finish_run(state, synthesize, comment)))
     graph.add_conditional_edges(START,
-                                lambda state: "read_product" if state["scenario"].get("product_url") else "plan")
+                                lambda state: "read_company" if state["scenario"].get("company_assessment")
+                                else "read_product" if state["scenario"].get("product_url") else "plan")
+    graph.add_conditional_edges("read_company", lambda state: END if state["status"] == "cancelled"
+                                else "company_screen_start" if state.get("company_review") else "confirm_company")
+    graph.add_conditional_edges("company_screen_start", lambda state: END if state["status"] == "cancelled" else "plan")
+    graph.add_conditional_edges("confirm_company", lambda state: END if state["status"] == "cancelled" else "plan")
+    graph.add_conditional_edges("company_continue", lambda state: END if state["status"] == "cancelled" else "retrieve")
+    graph.add_edge("company_write", END)
     graph.add_conditional_edges("read_product",
                                 lambda state: END if state["status"] == "cancelled" else "confirm_product")
     graph.add_conditional_edges("confirm_product",
@@ -551,7 +682,7 @@ def compile_workflow(checkpointer, synthesize=None, index=None, planner=None, ca
     graph.add_conditional_edges("retrieve", next_step)
     graph.add_conditional_edges("review", after_review)
     graph.add_edge("finish", END)
-    return graph.compile(checkpointer=checkpointer)
+    return graph.compile(checkpointer=checkpointer, interrupt_before=["company_screen_start", "company_continue", "company_write"])
 
 
 def event_trace_ids(state: State, events: list[str]) -> list[str | None]:
@@ -713,23 +844,82 @@ def expanded_public_view(run_id, state, stream, paused=False):
     context = state.get("product_context")
     if context and context["status"] != "review":
         navigation["productContext"] = context
+    profile = state.get("company_profile")
+    review = state.get("company_review")
+    company_mode = None
+    if profile is not None:
+        matrix = []
+        for row in state.get("company_matrix", []):
+            coverage = [state.get("coverage", {}).get(goal) for goal in row["goalIds"]]
+            gaps = [state.get("market_gaps", {}).get(goal) for goal in row["goalIds"]]
+            status = row.get("status") or (
+                "assessed" if coverage and all(value == "supported" for value in coverage) else
+                "partial" if any(value == "supported" for value in coverage) else
+                "evidence_unavailable" if any(gap == "evidence_unavailable" for gap in gaps) else "unverified")
+            matrix.append({**row, "status": status})
+        company_mode = "screening" if review and review.get("screen_footprint") else "confirmed" if matrix else "profile_only"
+        navigation["companyAssessment"] = {"profile": profile, "review": review, "coverage": matrix, "mode": company_mode}
+        if company_mode in {"screening", "profile_only"}:
+            guidance = ("These official reading leads are a first pass for the reported footprint. AI use and "
+                        "legal applicability still need confirmation." if company_mode == "screening" and state["findings"] else
+                        "I could not identify a supported market with verified evidence in this pass. You can name markets to check."
+                        if company_mode == "screening" else
+                        "I reviewed the company website and saved the business profile. Regulatory sources were not searched.")
+            if company_mode == "screening" and profile.get("decisionFocus") == "uk_insurance":
+                guidance = ("First find out whether AI affects quotes, eligibility or claims, and who can change "
+                            "the outcome. The website does not verify those uses. " +
+                            ("The UK sources below are conditional checks." if state["findings"]
+                             else "This screen could not verify an official provision for those checks."))
+            navigation["openingLead"] = {"lead": guidance, "sources": []}
+            navigation["overview"] = guidance
+            if company_mode == "profile_only":
+                navigation["gaps"] = []
+        if profile.get("decisionFocus") == "uk_insurance" and company_mode != "profile_only":
+            navigation["gaps"].append({
+                "goalId": "insurance_fca_review",
+                "nextStep": ("Check the FCA Consumer Duty separately if the workflow affects retail customers. "
+                             "This brief did not assess FCA Handbook provisions or the broker's permissions."),
+            })
+        scope["jurisdictions"] = list(dict.fromkeys(row["market"] for row in matrix if row["market"]))
+        scope["unservedMarkets"] = [row["name"] for row in matrix if row["status"] == "outside_corpus"]
+        scope["jurisdiction"] = scope["jurisdictions"][0] if len(scope["jurisdictions"]) == 1 else None
+    report_issue = state.get("report_issue")
+    if (executive_company_run(state) and state["status"] in ("completed", "partial") and not report_issue):
+        if navigation.get("researchSummary"):
+            navigation["executiveBrief"] = True
+            for row in navigation["findings"]:
+                if row["commentaryMode"] != "model":
+                    navigation["gaps"].append({
+                        "goalId": row["goalId"],
+                        "nextStep": f"{row['title']} had retrieved sources but no validated explanation in this brief.",
+                    })
+        else:
+            report_issue = next((event for event in reversed(state["events"]) if event in REPORT_FAILURE_EVENTS),
+                                "evidence_unavailable")
     return {
         "contract": "agent.run.v1", "runId": run_id, "graphVersion": state["graph_version"],
+        **({"reportIssue": report_issue} if report_issue else {}),
         "evidenceSource": state["evidence_source"], "fixtureVersion": None,
         "scenarioContext": scope, "historicalEvidenceOnly": True,
         "synthesis": {"mode": state["synthesis_mode"], "model": MODEL if navigation["promptVersion"] else None},
         "research": {"planningMode": "deterministic", "planningCalls": 0, "questions": questions},
-        "status": "awaiting_clarification" if paused else state["status"], "events": [event["type"] for event in stream], "eventStream": stream,
-        "clarification": ({"field": "product_context", "productContext": context}
-                          if paused and context else None),
+        "status": "awaiting_clarification" if paused else "partial" if report_issue else state["status"],
+        "events": [event["type"] for event in stream], "eventStream": stream,
+        "clarification": (
+            {"field": "company_scope", "companyProfile": profile} if paused and profile is not None else
+            {"field": "product_context", "productContext": context} if paused and context else None),
         "brief": {
             "findings": findings, "navigation": navigation,
             "assumptions": ["The links point to dated versions of the rules."],
-            "openIssues": [READING[reason]] if reason in READING else [],
+            "openIssues": [READING[reason]] if reason in READING and company_mode not in {"screening", "profile_only"} else [],
             "checklist": [], "scenarioFacts": scenario.get("facts", {}), "scope": scope,
             "stopReason": reason,
-        } if findings or state["status"] != "running" else None,
+        } if not report_issue and (findings or state["status"] != "running") else None,
     }
+
+
+REPORT_FAILURE_EVENTS = {"model_request_limit", "model_monthly_limit", "model_budget_limit",
+                         "model_unavailable", "model_output_rejected"}
 
 
 def safe_command_replay(result):
@@ -738,6 +928,12 @@ def safe_command_replay(result):
         return result
     brief = result["brief"]
     navigation = brief["navigation"]
+    company = navigation.get("companyAssessment", {})
+    if (company and company.get("mode") != "profile_only"
+            and result["synthesis"]["mode"] == "collaborative_model" and not navigation.get("researchSummary")):
+        issue = next((event for event in reversed(result.get("events", [])) if event in REPORT_FAILURE_EVENTS),
+                     "evidence_unavailable")
+        return {**result, "status": "partial", "brief": None, "reportIssue": issue}
     if not any(official_link_only(row) and (row.get("delivery") != OFFICIAL_LINK_ONLY
                                            or "text" in row or "quote" in row)
                for findings, field in ((brief["findings"], "citations"), (navigation["findings"], "sources"))

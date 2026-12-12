@@ -35,6 +35,7 @@ from .smartrouter import SmartRouter
 from .telemetry import configure, flush
 from .web import install_web
 from .public_access import public_context
+from .company import company_enabled, public_company_enabled
 
 
 @asynccontextmanager
@@ -64,9 +65,19 @@ class ScenarioRequest(BaseModel):
     source_id: str | None = Field(default=None, max_length=100)
     authority: str | None = Field(default=None, max_length=40)
     product_url: str | None = Field(default=None, max_length=1000)
+    company_assessment: Literal[True] | None = None
+    company_url: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
     def validate_corpus_shape(self):
+        if self.company_assessment:
+            if (self.corpus != "expanded" or self.product_url is not None or self.source_id is not None
+                    or self.authority is not None or self.question is None or self.as_of is None):
+                raise ValueError("Company assessment requires a dated expanded scenario and a question.")
+            if self.company_url is not None:
+                product_url(self.company_url)
+        elif self.company_url is not None:
+            raise ValueError("Use company assessment mode for a company website.")
         if self.product_url is not None:
             product_url(self.product_url)
             if self.corpus != "expanded":
@@ -96,6 +107,7 @@ class MutationRequest(BaseModel):
     role: Literal["provider", "deployer", "unknown"] | None = None
     product_decision: Literal["confirm", "skip", "describe"] | None = None
     product_description: str | None = Field(default=None, max_length=240)
+    company_review: dict | None = None
 
 
 class PublishedSnapshot(BaseModel):
@@ -150,6 +162,8 @@ def invoke(command, payload, authorization, key=None, *, prepare=False):
         payload["max_tool_calls"] = min(payload.get("max_tool_calls", 2), 3)
         payload["brief_mode"] = "collaborative"
         payload["planning_mode"] = "deterministic"
+        if payload["scenario"].get("company_assessment"):
+            payload["use_model"] = True
     try:
         connection = database_url(os.environ)
     except ValueError:
@@ -232,7 +246,8 @@ def session_cleanup(response: Response, authorization: str | None = Header(defau
 
 def scenario_payload(body):
     optional_fields = ("facts", "research_goals", "question", "as_of", "index_version", "retrieval_mode",
-                       "jurisdiction", "corpus", "jurisdictions", "source_id", "authority", "product_url")
+                       "jurisdiction", "corpus", "jurisdictions", "source_id", "authority", "product_url",
+                       "company_assessment", "company_url")
     payload = body.model_dump(exclude=set(optional_fields))
     for optional in optional_fields:
         if (value := getattr(body, optional)) is not None:
@@ -240,11 +255,23 @@ def scenario_payload(body):
     return payload
 
 
+def company_access_allowed():
+    return public_company_enabled() if public_context.get() is not None else company_enabled()
+
+
+def apply_company_access_policy(scenario):
+    if not scenario.get("company_assessment"):
+        return
+    if not company_access_allowed():
+        raise HTTPException(403, "Company assessment is available to approved testers.")
+
+
 def start_payload(body):
     payload = body.model_dump(exclude={"scenario", "brief_mode"})
     if body.brief_mode is not None:
         payload["brief_mode"] = body.brief_mode
     scenario = scenario_payload(body.scenario)
+    apply_company_access_policy(scenario)
     if expanded_scenario(scenario):
         if not expanded_enabled():
             raise HTTPException(503, "Expanded research is unavailable.")
@@ -253,7 +280,7 @@ def start_payload(body):
             validate_scope(scenario)
         except ValueError:
             raise HTTPException(422, "Invalid expanded research scope.") from None
-        if issue := scope_issue(scenario):
+        if not scenario.get("company_assessment") and (issue := scope_issue(scenario)):
             raise HTTPException(422, READING[issue])
     payload["scenario"] = scenario
     payload["evidence_source"] = "index" if os.getenv("AIREG_AGENT_ENABLE_INDEX") == "1" else "fixtures"
@@ -267,6 +294,7 @@ def preview_run(body: ScenarioPreviewRequest, response: Response, authorization:
         raise HTTPException(503, "Agent API is disabled.")
     browser_authorize(authorization, os.environ)
     scenario = scenario_payload(body.scenario)
+    apply_company_access_policy(scenario)
     try:
         validate_scenario_details(scenario)
     except ValueError:
@@ -282,7 +310,7 @@ def preview_run(body: ScenarioPreviewRequest, response: Response, authorization:
         scope.pop("question")
         if scope["retrievalMode"] is None:
             scope["retrievalMode"] = os.getenv("AIREG_AGENT_INDEX_RETRIEVAL_MODE", "hybrid")
-        issue = scope_issue(scenario)
+        issue = None if scenario.get("company_assessment") else scope_issue(scenario)
         warnings = [{"code": "historical_evidence_only",
                      "message": "These links show dated versions of the rules. Check which version applies to you."}]
         if unserved := unserved_markets(scenario):
@@ -294,7 +322,7 @@ def preview_run(body: ScenarioPreviewRequest, response: Response, authorization:
                        "clarification_required" if issue else "ready"),
             "scope": scope, "organisationRole": scenario["organisation_role"],
             "roleClarificationNeeded": False,
-            "goals": [] if issue else research_parts(scenario),
+            "goals": [] if issue or scenario.get("company_assessment") else research_parts(scenario),
             "warnings": [{"code": issue, "message": READING[issue]}] if issue else warnings,
             "evidenceChecked": False,
         }
@@ -413,7 +441,12 @@ def mutate(run_id: str, action: str, body: MutationRequest,
     if action not in ("clarify", "advance", "cancel"):
         raise HTTPException(404, "Unknown operation.")
     payload = {"revision": body.revision, "role": body.role, "run_id": run_id}
-    if body.product_decision is not None:
+    if body.company_review is not None:
+        if (action != "clarify" or not company_access_allowed()
+                or any(value is not None for value in (body.role, body.product_decision, body.product_description))):
+            raise HTTPException(422, "Invalid company scope confirmation.")
+        payload["role"] = body.company_review
+    elif body.product_decision is not None:
         if action != "clarify" or body.role is not None:
             raise HTTPException(422, "Invalid product confirmation.")
         payload["role"] = {"decision": body.product_decision, "description": body.product_description}

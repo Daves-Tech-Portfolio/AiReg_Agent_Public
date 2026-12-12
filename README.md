@@ -18,6 +18,8 @@ The [Agent decision records](docs/architecture.md) cover the bounded graph, evid
 
 See [Data retention and PDF downloads](docs/data-retention.md) for what the demo stores and how run expiry and cleanup work.
 
+The live chat accepts a [company website or a scenario](docs/expanded-research.md#company-website-research) without sign-in. It reads first-party pages for company context, then searches the official Index in Hybrid or Keyword mode. When the evidence supports an executive brief, the chat offers a PDF with the official links, available quotations and open questions.
+
 ## Run locally
 
 Use Python 3.12 and [uv](https://docs.astral.sh/uv/).
@@ -28,6 +30,6 @@ uv run --locked python -m unittest discover -s tests -v
 uv run --locked uvicorn app:app --host 127.0.0.1 --port 3000
 ```
 
-Open [the local Agent](http://127.0.0.1:3000/) and choose a recorded example to try the interface. PDF export is available after a live chat returns a brief. Use the [local workflow examples](docs/operations.md#local-workflow-examples) to run the graph against fixture evidence from the CLI. The CI workflow adds disposable PostgreSQL for checkpoint and public admission tests. The live site connects the graph to the deployed Index and a model service.
+Open [the local Agent](http://127.0.0.1:3000/) and choose **See example research reports** to read and download the hypothetical Google and Tesco UK briefs. Use the [local workflow examples](docs/operations.md#local-workflow-examples) to run the graph against fixture evidence from the CLI. The CI workflow adds disposable PostgreSQL for checkpoint and public admission tests. The live site connects the graph to the deployed Index and a model service.
 
 The brief identifies sources worth reading and questions to investigate. Confirm applicability with qualified counsel.

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
@@ -12,8 +13,10 @@ from psycopg.types.json import Jsonb
 from langgraph.checkpoint.postgres import PostgresSaver
 from langsmith import tracing_context
 
-from .index_http import IndexUnavailable, REQUEST_TIMEOUT
+from .evidence import MalformedEvidence
+from .index_http import IndexDenied, IndexReleaseChanged, IndexUnavailable, REQUEST_TIMEOUT
 from .product import inspect_product
+from .company import COMPANY_ADVANCE_NODES, company_enabled, company_profile
 from .service import ResearchRuns, RunError, RunUnavailable
 from .smartrouter import ModelRequestLimit, ModelUnavailable
 from .workflow import compatible_graph, compile_workflow, safe_command_replay, visible_events
@@ -34,6 +37,8 @@ MAX_STARTS_PER_HOUR = 100
 MAX_OWNER_STARTS_PER_HOUR = 12
 MAX_MODEL_CALLS_PER_HOUR = 40
 MAX_OWNER_MODEL_CALLS_PER_HOUR = 6
+COMPANY_INDEX_FAILURES = {error.__name__: error for error in
+                          (IndexDenied, IndexReleaseChanged, IndexUnavailable, MalformedEvidence)}
 MAX_PROGRESS_PER_HOUR = 1800
 MAX_OWNER_PROGRESS_PER_HOUR = 180
 
@@ -95,11 +100,12 @@ def admit_public_start(connection, network):
 
 
 class TimedIndex:
-    def __init__(self, adapter, deadline):
+    def __init__(self, adapter, deadline, connection=None):
         self.adapter = adapter
         self.origin = adapter.origin
         self.retrieval_mode = getattr(adapter, "retrieval_mode", None)
         self.deadline = deadline
+        self.connection = connection
 
     def search(self, *args, **options):
         if self.deadline - monotonic() < REQUEST_TIMEOUT + CHECKPOINT_MARGIN_SECONDS:
@@ -110,6 +116,36 @@ class TimedIndex:
         if self.deadline - monotonic() < REQUEST_TIMEOUT + CHECKPOINT_MARGIN_SECONDS:
             raise IndexUnavailable
         return self.adapter.search_expanded(*args, **options)
+
+    def company_search(self, run_id, goal, *args, **options):
+        if self.connection is None:
+            return self.search_expanded(*args, **options)
+        phase = "company-index:" + goal
+        row = self.connection.execute(
+            "INSERT INTO agent_model_attempts(run_id,phase) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING run_id",
+            (run_id, phase),
+        ).fetchone()
+        if row is None:
+            saved = self.connection.execute(
+                "SELECT result FROM agent_model_attempts WHERE run_id=%s AND phase=%s", (run_id, phase),
+            ).fetchone()
+            if saved and saved["result"] is not None:
+                result = saved["result"]
+                if failure := COMPANY_INDEX_FAILURES.get(result.get("failure")):
+                    raise failure
+                return result["evidence"]
+            raise IndexUnavailable
+        try:
+            result = self.search_expanded(*args, **options)
+        except tuple(COMPANY_INDEX_FAILURES.values()) as error:
+            self._save_company_search(run_id, phase, {"failure": type(error).__name__})
+            raise
+        self._save_company_search(run_id, phase, {"evidence": result})
+        return result
+
+    def _save_company_search(self, run_id, phase, value):
+        self.connection.execute("UPDATE agent_model_attempts SET result=%s WHERE run_id=%s AND phase=%s",
+                                (Jsonb(value), run_id, phase))
 
 
 def admitted_model(connection, owner, deadline, phase, operation):
@@ -123,7 +159,13 @@ def admitted_model(connection, owner, deadline, phase, operation):
                 if deadline - monotonic() < MODEL_TIMEOUT_SECONDS + CHECKPOINT_MARGIN_SECONDS:
                     raise ModelUnavailable
                 try:
-                    admit(connection, owner, "model", MAX_MODEL_CALLS_PER_HOUR, MAX_OWNER_MODEL_CALLS_PER_HOUR)
+                    owner_limit = MAX_OWNER_MODEL_CALLS_PER_HOUR
+                    configured = os.getenv("AIREG_AGENT_TESTER_MODEL_CALLS_PER_HOUR", "")
+                    public = public_context.get()
+                    if public is None and configured.isascii() and configured.isdecimal() and len(configured) <= 2:
+                        owner_limit = min(MAX_MODEL_CALLS_PER_HOUR, max(owner_limit, int(configured)))
+                    admission_owner = f"public-network:{public.network_digest}" if public else owner
+                    admit(connection, admission_owner, "model", MAX_MODEL_CALLS_PER_HOUR, owner_limit)
                 except RunLimited:
                     raise ModelRequestLimit from None
         if not row:
@@ -156,15 +198,21 @@ def postgres_runs(connection_string, owner_token, *, index=None, synthesize=None
     with (psycopg.connect(connection_string, **options) as connection,
           psycopg.connect(connection_string, **options) as checkpoint_connection):
         if index is not None:
-            index = TimedIndex(index, deadline)
+            index = TimedIndex(index, deadline, connection)
         comment = None
         product = None
+        company_extract = None
+        company_discover = None
         if model is not None:
             if (comment_method := getattr(model, "comment", None)) is not None:
                 comment = admitted_model(connection, owner, deadline, "commentary", comment_method)
             if (extract := getattr(model, "extract_product", None)) is not None:
                 product = admitted_model(connection, owner, deadline, "product",
                                          lambda url: inspect_product(url, extract, deadline=deadline))
+            if (discover_business := getattr(model, "discover_company", None)) is not None:
+                company_discover = admitted_model(connection, owner, deadline, "company-discovery", discover_business)
+            if (extract_business := getattr(model, "extract_company", None)) is not None:
+                company_extract = admitted_model(connection, owner, deadline, "company-profile", extract_business)
             synthesize = admitted_model(connection, owner, deadline, "synthesis", model.synthesize)
 
             def planner(run_id, phase, context):
@@ -179,9 +227,14 @@ def postgres_runs(connection_string, owner_token, *, index=None, synthesize=None
             ).fetchone()
             return bool(row and row["requested"])
 
+        def profile(run_id, url, question):
+            extract = (lambda pages: company_extract(run_id, pages, question)) if company_extract else None
+            discover = (lambda *args: company_discover(run_id, *args)) if company_discover else None
+            return company_profile(url, question, extract, deadline=deadline, discover=discover)
+
         with tracing_context(enabled=False):
             graph = compile_workflow(PostgresSaver(checkpoint_connection), synthesize, index, planner, cancelled,
-                                     comment=comment, product=product)
+                                     comment=comment, product=product, company=profile if company_enabled() else None)
             runs = ResearchRuns(graph,
                                 owner_token, synthesis_enabled=synthesize is not None,
                                 index_origin=index.origin if index else None,
@@ -471,16 +524,22 @@ def read_progress(connection_string, owner_token, run_id, after):
             checkpoint = graph.get_state({"configurable": {"thread_id": run_id}})
             state = checkpoint.values
             events = []
+            ready = False
             status = "prepared" if record["prepared_until"] else "running"
             if state:
                 if state.get("owner_digest") != owner or not compatible_graph(state):
                     raise RunUnavailable("Run unavailable or expired.")
                 if record["terminal_at"]:
                     status = state["status"]
-                elif checkpoint.interrupts and not connection.execute(
-                    "SELECT 1 FROM agent_commands WHERE run_id=%s AND response IS NULL LIMIT 1", (run_id,),
-                ).fetchone():
-                    status = "awaiting_clarification"
+                elif checkpoint.interrupts or COMPANY_ADVANCE_NODES.intersection(checkpoint.next):
+                    pending = connection.execute(
+                        "SELECT 1 FROM agent_commands WHERE run_id=%s AND response IS NULL LIMIT 1", (run_id,),
+                    ).fetchone()
+                    if not pending:
+                        if checkpoint.interrupts:
+                            status = "awaiting_clarification"
+                        else:
+                            ready = True
                 events = visible_events(run_id, state, status == "awaiting_clarification")
                 if not record["terminal_at"]:
                     events = [event for event in events if event["type"] not in {"run_finished", "run_cancelled"}]
@@ -490,6 +549,7 @@ def read_progress(connection_string, owner_token, run_id, after):
                 "runId": run_id,
                 "revision": record["revision"],
                 "status": status,
+                **({"readyToAdvance": True} if ready else {}),
                 "events": [event for event in events if int(event["eventId"].rsplit(":", 1)[-1]) > after],
                 "cursor": cursor,
             }

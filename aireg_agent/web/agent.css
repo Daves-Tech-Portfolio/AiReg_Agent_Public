@@ -135,6 +135,11 @@ h3 { font-size: 1.12rem; letter-spacing: -.016em; margin: .85rem 0 .5rem; }
 .research-context:not([open]), .tester-access:not([open]) { text-align: center; }
 label { display: block; font-weight: 650; font-size: .91rem; margin: .65rem 0 .3rem; }
 textarea, input, select { width: 100%; min-width: 0; min-height: 44px; border: 1px solid #aaa9b4; border-radius: .63rem; padding: .55rem .68rem; background: white; color: var(--ink); }
+#company-controls label { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; }
+#company-assessment { width: 1rem; min-height: 0; }
+.brief-company fieldset { min-width: 0; padding: .75rem; margin: .75rem 0; border: 1px solid var(--line); border-radius: .75rem; }
+.brief-company label { display: block; margin-block: .45rem; }
+.brief-company .source { overflow-wrap: anywhere; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
 .fields > * { min-width: 0; }
 details { margin-block: .75rem; }
@@ -198,3 +203,20 @@ blockquote { margin: .65rem 0; border-left: 3px solid #cdbbe8; padding-left: .7r
 .brief-tldr { background: #f3efff; border-color: #ded4f5; border-inline-start: 3px solid #683db8; }
 .brief-tldr h3 { color: var(--accent); }
 .brief-tldr p { margin-block: .35rem 0; }
+.brief-section-intro { color: var(--muted); }
+
+.chat-open .chat-window {
+  max-width: 44rem;
+  margin-inline: auto;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 1.5rem;
+}
+.chat-open .chat-window .research { border: 0; box-shadow: none; margin: 0; padding: clamp(.85rem, 4vw, 1.7rem); }
+.chat-open .chat-window .composer { padding: .5rem clamp(.85rem, 4vw, 1.7rem) 1rem; }
+.chat-open .composer .retrieval-method, .chat-open #retrieval-note { display: none; }
+.tester-access:not([open]) { margin-top: .75rem; font-size: .85rem; opacity: .86; }
+.brief-company .source > a + a { display: block; margin-top: .2rem; }
+
+.executive-reference { font-size: .8em; white-space: nowrap; }
+.executive-annex-entry { margin-top: 1rem; scroll-margin-top: 1rem; }

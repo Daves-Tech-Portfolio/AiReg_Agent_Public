@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.datastructures import MutableHeaders
 
+from .company import browser_company_advance, company_enabled, public_company_enabled
 from .expanded import expanded_enabled
 from .public_access import BROWSER_SESSION_SECONDS, PublicIdentity, browser_expiry, public_context, trusted_network
 
@@ -142,7 +143,8 @@ def no_store(status, body):
 
 def browser_capabilities(enabled, signed_in):
     return {"enabled": enabled, "signedIn": signed_in,
-            **({"expandedCorpus": True} if signed_in and expanded_enabled() else {})}
+            **({"expandedCorpus": True, **({"companyAssessment": True} if company_enabled() else {})}
+               if signed_in and expanded_enabled() else {})}
 
 
 class BrowserRunAccess:
@@ -161,9 +163,14 @@ class BrowserRunAccess:
         browser_run = BROWSER_RUN.fullmatch(scope["path"])
         public = public_config()
         public_mode = os.getenv("AIREG_AGENT_WEB_PUBLIC_ENABLED") == "1"
+        caller = session_caller(request, config) if not public_mode or company_enabled() else None
+        company_advance = (company_enabled() and (not public_mode or caller or public_company_enabled()) and request.method == "POST"
+                           and re.fullmatch(r"/api/runs/[a-f0-9]{32}/advance", scope["path"]) is not None)
+        browser_run = browser_run or company_advance
+        caller = caller if browser_run else None
         identity = None
         expires = None
-        if public_mode and browser_run:
+        if public_mode and browser_run and not caller:
             if public is None:
                 await no_store(503, {"detail": "Public browser research is unavailable."})(scope, receive, send)
                 return
@@ -182,7 +189,6 @@ class BrowserRunAccess:
             session, expires = session
             owner = "public-" + digest(public[0], ("public-owner.v1:" + session).encode(), "sha256").hex()
             identity = PublicIdentity(owner, network)
-        caller = session_caller(request, config) if browser_run else None
         if identity is None:
             if caller:
                 caller, expires = caller
@@ -206,9 +212,11 @@ class BrowserRunAccess:
 
         token = public_context.set(identity)
         expiry_token = browser_expiry.set(expires)
+        advance_token = browser_company_advance.set(bool(company_advance and (caller or identity)))
         try:
             await self.app(scope, receive, send_private)
         finally:
+            browser_company_advance.reset(advance_token)
             browser_expiry.reset(expiry_token)
             public_context.reset(token)
 
@@ -241,13 +249,18 @@ def install_web(app):
                 return no_store(503, {"detail": "Public browser research is unavailable."})
             if request.headers.get("origin") not in (None, config[1]) or request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
                 return no_store(403, {"detail": "Origin not allowed."})
+            tester_config = demo_config() if company_enabled() else None
+            if session_caller(request, tester_config):
+                return no_store(200, browser_capabilities(True, True))
             try:
                 trusted_network(request, config[0], os.environ)
             except ValueError:
                 return no_store(503, {"detail": "Public network admission unavailable."})
             session = anonymous_session(request, config)
             response = no_store(200, {"enabled": True, "signedIn": True, "publicAccess": True,
-                                      "expandedCorpus": expanded_enabled()})
+                                      "expandedCorpus": expanded_enabled(),
+                                      **({"companyAssessment": True} if public_company_enabled() and expanded_enabled() else {}),
+                                      **({"testerAccess": True} if tester_config else {})})
             if session is None:
                 session = token_hex(32)
                 response.set_cookie(PUBLIC_COOKIE, anonymous_cookie(session, int(time()) + LIFETIME, config[0]),
@@ -296,8 +309,12 @@ def install_web(app):
                 return no_store(503, {"detail": "Public browser research is unavailable."})
             if request.headers.get("origin") != config[1]:
                 return no_store(403, {"detail": "Origin not allowed."})
-            result = no_store(200, {"enabled": True, "signedIn": False, "publicAccess": True})
+            tester_config = demo_config() if company_enabled() else None
+            result = no_store(200, {"enabled": True, "signedIn": False, "publicAccess": True,
+                                    **({"testerAccess": True} if tester_config else {})})
             result.delete_cookie(PUBLIC_COOKIE, secure=True, httponly=True, samesite="strict", path="/")
+            if tester_config:
+                result.delete_cookie(COOKIE, secure=True, httponly=True, samesite="strict", path="/")
             return result
         config = demo_config()
         if config is not None and request.headers.get("origin") != config[1]:

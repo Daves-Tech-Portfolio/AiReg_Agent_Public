@@ -16,6 +16,7 @@ const officialHosts = {
 };
 const scenarioPlaceholder = 'Describe what your AI does, who uses it, and where it will operate.';
 const examples = {
+  google: "Assess Google as a company using https://about.google/. Screen the EU, UK and US for AI rules worth checking.",
   finance: 'I’m building an AI app that helps people in the UK manage their spending. What regulations should I check?',
   hiring: 'We use an AI tool to screen job applications in Germany. Which rules may apply to our company?',
   support: 'Our US support team uses AI to answer customers. What privacy and disclosure requirements should we review?',
@@ -23,6 +24,8 @@ const examples = {
 const stages = {
   product_read: 'Read the product page', product_unavailable: 'Record unavailable product details',
   product_reviewed: 'Record the product details you confirmed',
+  company_profile_ready: 'Prepare the company profile',
+  company_scope_reviewed: 'Record the markets and AI activities you confirmed',
   run_started: 'Start research', scope_checked: 'Check scope', questions_planned: 'Plan questions',
   clarification_requested: 'Ask for one missing fact', clarification_received: 'Receive the clarification',
   role_resolved: 'Record the reported role', tool_allowed: 'Read official Index evidence',
@@ -32,19 +35,19 @@ const stages = {
 };
 const outcomes = {
   reconnecting: 'Reconnecting to your research…',
-  prepared: 'Research is reserved while the run starts.',
+  prepared: 'Starting your research…',
   running: 'Research is running.',
-  awaiting_clarification: 'Research is paused for a clarification.',
+  awaiting_clarification: 'One question before we continue.',
   completed: 'Cited research brief ready.',
   partial: 'Partial result. Some research questions remain open.',
   cancelled: 'Research was cancelled.',
 };
 const maxResearchQuestions = 5;
-const monthlyNotice = 'AI-written explanations are paused because we’ve reached this month’s budget. You can still read the official sources and download the report.';
+const monthlyNotice = 'AI-written explanations are paused because we’ve reached this month’s budget. The official sources are in the downloadable report.';
 const modelNotices = {
   model_monthly_limit: monthlyNotice,
-  model_budget_limit: 'AI-written explanations are paused because we’ve reached our spending limit. The official sources are still available.',
-  model_request_limit: 'Too many requests for AI-written explanations right now. You can still use the official sources below.',
+  model_budget_limit: 'AI-written explanations are paused because we’ve reached our spending limit. The official sources are in the downloadable report.',
+  model_request_limit: 'Too many requests for AI-written explanations right now. The official sources are in the downloadable report.',
 };
 const inProgress = new Set(['prepared', 'running', 'reconnecting']);
 const problems = {
@@ -58,14 +61,15 @@ let replays = [];
 let signedIn = false;
 let liveEnabled = false;
 let publicAccess = false;
+let testerAccess = false;
 let expandedCorpus = false;
+let companyAssessment = false;
 let sessionLoaded = false;
 let sessionRequest;
 let progressTimer;
 let progressMessage;
 let selectedScope;
 let lastScenario;
-let followUpDraft;
 let pendingQuestion;
 let checkingScope = false;
 let active;
@@ -132,6 +136,7 @@ const expandedReuseTerms = Object.freeze({
   'eu-ccd2-32023l2225-oj-en': 'https://eur-lex.europa.eu/content/legal-notice/legal-notice.html',
   'eu-eecc-32018l1972-oj-en': 'https://eur-lex.europa.eu/content/legal-notice/legal-notice.html',
   'eu-crd-02011l0083-20260927-en': 'https://creativecommons.org/licenses/by/4.0/',
+  'uk-gdpr-revised': 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
   'uk-dmcca-2024-enacted': 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
   'uk-pecr-20261210': 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
   'uk-fsma-s19-20261210': 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/',
@@ -148,6 +153,13 @@ const expandedReuseTerms = Object.freeze({
   'nist-ai-rmf-1-0-2023': 'https://www.nist.gov/open/license',
 });
 
+function provisionLabel(source, url) {
+  const unit = url.hash.startsWith('#regulation-') ? 'Regulation ' : 'Section ';
+  return source.provision?.replace(/^art_/, 'Article ').replace(/^sec_/, unit)
+    .replace(/^anx_/, 'Annex ').replace(/^para_/, 'Paragraph ').replace(/^rct_/, 'Recital ')
+    .replace(/^cfr_(\d+)_(\d+)_(\d+[a-z]?)$/, '$1 CFR § $2.$3');
+}
+
 function cite(citations, target, label = 'Official source', compact = false) {
   for (const citation of citations ?? []) {
     let url;
@@ -155,11 +167,10 @@ function cite(citations, target, label = 'Official source', compact = false) {
     const hosts = citation.sourceId ? officialHosts[citation.jurisdiction] : ['eur-lex.europa.eu'];
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !hosts?.includes(url.hostname)) continue;
     const card = el('div', undefined, 'source');
-    const locator = citation.provision?.replace(/^art_/, 'Article ').replace(/^sec_/, 'Section ').replace(/^anx_/, 'Annex ').replace(/^para_/, 'Paragraph ')
-      .replace(/^rct_/, 'Recital ')
-      .replace(/^cfr_(\d+)_(\d+)_(\d+[a-z]?)$/, '$1 CFR § $2.$3');
+    const locator = provisionLabel(citation, url);
     const name = compact ? citation.sourceTitle || label : label;
-    const link = el('a', name + (locator ? ' · ' + locator : ''));
+    const suffix = locator && !name.trim().toLowerCase().endsWith(locator.toLowerCase()) ? ' · ' + locator : '';
+    const link = el('a', name + suffix);
     link.href = url.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -209,7 +220,11 @@ function cite(citations, target, label = 'Official source', compact = false) {
 
 const sourceKey = source => source.url + '#' + (source.provision ?? '');
 
-function renderLeads(summary, findings, historical) {
+function briefSectionIntro(text) {
+  return el('p', text, 'brief-section-intro');
+}
+
+function renderLeads(summary, findings) {
   const leads = el('section', undefined, 'finding brief-leads');
   leads.append(el('h3', 'What to check first'));
   const seen = new Set();
@@ -234,7 +249,7 @@ function renderLeads(summary, findings, historical) {
     if (leads.children.length === 4) break;
   }
   if (!seen.size) return {};
-  if (historical) leads.append(el('p', 'These links show dated versions of the rules. Check which version applies to you.', 'small'));
+  leads.firstElementChild.after(briefSectionIntro('Start with these provisions. Open the official text to see what each one covers.'));
   return { leads, followUp, takeaway };
 }
 
@@ -245,6 +260,7 @@ const productFields = {
 function productPanel(context, reviewing = false) {
   const section = el('section', undefined, 'finding brief-product');
   section.append(el('h3', reviewing ? 'Review product details' : 'What we know about your product or service'));
+  if (!reviewing) section.append(briefSectionIntro('These are the product details used in this brief. A change in what the AI does or who it affects could change which rules are worth checking.'));
   if (context.facts?.length) {
     section.append(el('p', reviewing ? 'The product page reports these details. Confirm them or describe the product in your own words.'
       : context.url ? 'Reported on the product page and confirmed by you.' : 'Product details you confirmed.'));
@@ -275,15 +291,284 @@ function productPanel(context, reviewing = false) {
   return section;
 }
 
-function renderBrief(brief, target = output, asOf) {
+const companyFactLabels = {
+  overview: 'Business overview', activity: 'Business activity', product: 'Product or service',
+  audience: 'People or customers', role: 'Company role', ai: 'Reported AI use', data: 'Data',
+  decision: 'Reported decisions', footprint: 'Reported footprint', market: 'Markets served', sector: 'Sector',
+};
+
+const companyCoverageLabels = {
+  assessed: 'Official provisions checked', partial: 'Some checks remain open',
+  outside_corpus: 'Outside supported regulatory coverage', use_unknown: 'AI activity not confirmed',
+  not_screened: 'Not reached in this pass', unverified: 'Provision not verified', evidence_unavailable: 'Index evidence unavailable',
+};
+
+function companyLink(label, href) {
+  const address = new URL(href);
+  if (address.protocol !== 'https:' || address.username || address.password) return el('span', label);
+  const link = el('a', label);
+  link.href = address.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+function companyPanel(profile, report, findings = []) {
+  const section = el('section', undefined, 'finding brief-company');
+  section.append(el('h3', 'Business and AI profile'),
+    briefSectionIntro('This section shows what we learned from the company website. It gives context for the brief, and any confirmed uses of AI are recorded under market coverage.'));
+  if (profile.pages.length) section.append(el('p', 'Website checked on ' + profile.readOn + '.', 'small'));
+  if (profile.profileWarning && profile.pages.some(page => page.status === 'read')) {
+    section.append(el('p', 'I read the website. The model could not complete the profile in this run, so some company details may be missing.', 'small'));
+  } else if (!profile.facts.length) {
+    section.append(el('p', 'I could not verify business details from the pages I checked.'));
+  }
+  const facts = el('details');
+  facts.append(el('summary', 'Company website sources'),
+    briefSectionIntro('These excerpts show where the company details came from. Follow a link to see the statement in context.'));
+  for (const fact of profile.facts) {
+    const source = el('div', undefined, 'source');
+    source.append(el('p', (companyFactLabels[fact.kind] ?? 'Website statement') + ' · ' + fact.text));
+    source.append(companyLink('Open the company page', fact.url));
+    facts.append(source);
+  }
+  if (profile.facts.length) section.append(facts);
+  if (profile.pages.length) {
+    const pages = el('details');
+    pages.append(el('summary', 'Website pages checked'),
+      briefSectionIntro('This list shows which pages we could read. Unavailable pages may contain details the brief could not include.'));
+    for (const page of profile.pages) {
+      const source = el('div', undefined, 'source');
+      source.append(companyLink((page.status === 'read' ? 'Read · ' : 'Unavailable · ') + new URL(page.url).pathname, page.url));
+      pages.append(source);
+    }
+    section.append(pages);
+  }
+  if (profile.footprint.length) {
+    const locations = el('details');
+    locations.append(el('summary', 'Locations listed by the company (' + profile.footprint.length + ')'));
+    locations.append(briefSectionIntro('These locations show where the company says it operates. See market coverage for the places we checked in this brief.'));
+    const checked = new Map((report?.coverage ?? []).flatMap(row =>
+      [row.name, ...(row.locations ?? [])].map(name => [name.toLowerCase(), row.status])));
+    const list = el('ul');
+    for (const location of profile.footprint) {
+      const item = el('li', undefined, 'source');
+      item.append(companyLink(location.name, location.url));
+      if (report) {
+        const status = checked.get(location.name.toLowerCase());
+        item.append(el('small', report.mode === 'screening'
+          ? companyCoverageLabels[status] ?? 'Local rules outside this screening'
+          : status ? 'Selected market' : 'Outside detailed assessment'));
+      }
+      list.append(item);
+    }
+    locations.append(list);
+    section.append(locations);
+  }
+  if (report) {
+    section.append(el('h3', report.mode === 'screening' ? 'Regional screening coverage' : 'Confirmed scope and coverage'),
+      briefSectionIntro('See which markets we checked and where coverage was limited. A location on the company website alone cannot establish that the company uses AI there.'));
+    if (report.review?.corrections) section.append(el('p', 'Reported by you · ' + report.review.corrections));
+    if (!report.coverage.length) section.append(el('p', 'No markets were confirmed for provision-level research.'));
+    for (const row of report.coverage) {
+      const confirmed = report.review?.markets.find(market => market.name === row.name);
+      const info = [confirmed?.activity, confirmed?.people, confirmed?.decision].filter(Boolean);
+      section.append(el('h4', row.name + ' · ' + (companyCoverageLabels[row.status] ?? row.status)));
+      if (row.locations?.length) section.append(el('p', 'Reported locations · ' + row.locations.join(', '), 'small'));
+      if (report.mode === 'screening') {
+        for (const finding of findings.filter(item => row.goalIds.includes(item.goalId))) {
+          const links = el('div', undefined, 'source');
+          for (const source of finding.sources) links.append(companyLink(source.sourceTitle + ' · ' + provisionLabel(source, new URL(source.url)), source.url));
+          section.append(links);
+        }
+      }
+      section.append(el('p', report.mode === 'screening' ? 'These rules are worth checking if the company uses AI here.' : info.length ? 'Reported by you · ' + info.join(' · ') : 'AI use and affected people are unknown.'));
+      if (row.market === 'EU' && row.name !== 'European Union') {
+        section.append(el('p', 'EU-level research. Domestic rules may require a separate check.', 'small'));
+      }
+    }
+  }
+  return section;
+}
+
+function suggestedCompanyScope(profile) {
+  return profile.suggestedMarkets.map((name, i) => {
+    const proposed = profile.scopeProposals?.find(row => row.market.toLowerCase() === name.toLowerCase());
+    const reported = i === 0 ? profile.reportedInputs : undefined;
+    return { name, activity: reported?.activity ?? proposed?.activity ?? '',
+      people: reported?.people ?? '', decision: '' };
+  });
+}
+
+function companyReviewPanel(run, profile) {
+  const insurance = profile.decisionFocus === 'uk_insurance';
+  const panel = box('Confirm what to research', insurance
+    ? 'Does AI just help staff, or can it change who gets a quote, the terms they get, or how a claim is handled? Who can change the outcome?'
+    : 'Where is the AI used, and what does it do? If you know, tell us who it affects and whether a person can change its decisions.');
+  const suggested = suggestedCompanyScope(profile);
+  const choices = el('div', undefined, 'actions');
+  choices.append(action('Not sure — show possible rules', () => answerCompany(run, 'Continue')));
+  if (suggested.some(row => row.activity)) {
+    choices.append(action('Use suggested details', () => answerCompany(run, 'Use suggested scope')));
+  }
+  for (const button of choices.children) button.disabled = run.submitting;
+  panel.append(choices);
+  if (suggested.length !== 1) {
+    panel.append(el('p', 'Put each country on its own line. For example, “UK: we use AI to answer customer questions.”', 'small'));
+  }
+  const details = el('details', undefined, 'brief-reasoning');
+  details.append(el('summary', 'Company details and other options'), companyPanel(profile));
+  for (const market of suggested) {
+    const source = el('div', undefined, 'source');
+    source.append(el('p', market.name + ' · ' + (market.activity || 'AI use unknown')));
+    const proposal = profile.scopeProposals?.find(row => row.market === market.name && row.activity === market.activity);
+    if (proposal) source.append(companyLink('Website source for this suggestion', proposal.url));
+    details.append(source);
+  }
+  const profileOnly = action('Show company profile only', () => answerCompany(run, 'Continue with profile only'));
+  profileOnly.disabled = run.submitting;
+  details.append(profileOnly);
+  panel.append(details);
+  return panel;
+}
+
+function answerCompany(run, reply) {
+  if (run.submitting) return;
+  const proposed = suggestedCompanyScope(run.result.clarification.companyProfile);
+  const instruction = reply.toLowerCase().replace(/[.!?]+$/, '');
+  let markets = [];
+  let corrections = '';
+  const screen = /^(?:please )?(?:continue|go ahead|screen reported markets|screen the markets|yes|not sure|i(?:'|’)m not sure|i don['’]t know)(?: please)?$/.test(instruction);
+  if (screen) {
+    markets = proposed.map(({ name }) => ({ name, activity: '', people: '', decision: '' }));
+  } else if (/^(?:use suggested scope|use the suggested scope|looks good|confirm)$/.test(instruction) && proposed.length) {
+    markets = proposed;
+  } else if (!/^(?:continue with profile only|profile only|skip|not sure|i don.t know)$/.test(instruction)) {
+    const lines = reply.split(/\n+/).map(line => line.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^note:/i.test(line)) {
+        corrections = [corrections, line.slice(5).trim()].filter(Boolean).join(' ');
+        continue;
+      }
+      const entry = /^([^:]{1,60}):\s*(.*)$/.exec(line);
+      const name = entry?.[1].trim() ?? (lines.length === 1 && proposed.length === 1 ? proposed[0].name : '');
+      const text = entry?.[2].trim() ?? line;
+      const [activity, people = '', decision = ''] = text.split(';').map(part => part.trim());
+      if (!name || [activity, people, decision].some(part => part.length > 130) || text.split(';').length > 3) {
+        setStatus('Keep each detail short. If there’s more than one country, start each line with the country. For example, “UK: we use AI to answer customer questions.”');
+        return;
+      }
+      markets.push({ name, activity, people, decision });
+    }
+    if (corrections.length > 400) {
+      setStatus('Keep profile corrections under 400 characters.');
+      return;
+    }
+    if (markets.length > 3 || new Set(markets.map(row => row.name.toLowerCase())).size !== markets.length) {
+      setStatus('Reply with up to three different markets, one per line.');
+      return;
+    }
+  }
+  addTurn(reply);
+  byId('question').value = '';
+  submitMutation(run, 'clarify', { revision: run.result.revision, company_review: { markets, corrections, ...(screen ? { screen_footprint: true } : {}) } });
+}
+
+function briefSubject(brief) {
+  const company = brief.navigation?.companyAssessment;
+  const product = brief.navigation?.productContext;
+  const named = brief.scope?.question?.match(
+    /^\s*(?:please\s+)?(?:assess|review)\s+([\p{L}\p{N}][\p{L}\p{N} &.'’()-]{0,79}?)\s+as\s+an?\s+(?:company|business|product|service)\b/iu
+  )?.[1].trim();
+  if (named && !/^(?:(?:this|that|our|my|the|a|an)\s+)?(?:company|business|product|service|it)$/i.test(named)) return named;
+  const website = company?.profile?.website ?? product?.url;
+  if (website) {
+    try {
+      const url = new URL(website);
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        return url.hostname.replace(/^www\./i, '');
+      }
+    } catch {
+      // An unavailable or invalid website has no usable label.
+    }
+  }
+  return company ? 'the business described in this session' : product ? 'the product described in this session' : undefined;
+}
+
+function renderExecutiveBrief(brief, target, asOf, example) {
+  const nav = brief.navigation;
+  const narrative = el('section', undefined, 'finding executive-narrative');
+  const subject = briefSubject(brief) ?? 'the business or product described in this session';
+  const introduction = example
+    ? `This example is for business and technology leaders evaluating a hypothetical UK use of AI involving ${subject}. It uses official UK legislation to show what to check before rollout.`
+    : `This brief is for business and technology leaders evaluating ${subject} and draws on an AI-assisted review of the available business information and relevant official regulatory sources. The numbered references take you to the passages behind each finding.`;
+  narrative.append(el('h3', 'Executive brief'), briefSectionIntro(introduction));
+  if (example) narrative.append(el('p', example.question));
+  if (asOf) narrative.append(el('p', 'Research date · ' + asOf, 'small brief-date'));
+  const annex = new Map();
+  const annexId = 'executive-source-' + crypto.randomUUID() + '-';
+  for (const paragraph of nav.researchSummary) {
+    const line = el('p');
+    if (paragraph.sources.every(source => source.authority === 'voluntary_framework')) {
+      line.append(el('strong', 'Voluntary framework. '));
+    }
+    line.append(paragraph.text);
+    for (const source of paragraph.sources) {
+      const key = JSON.stringify([sourceKey(source), source.quote]);
+      if (!annex.has(key)) annex.set(key, { number: annex.size + 1, source });
+      const { number } = annex.get(key);
+      const reference = el('a', '[' + number + ']', 'executive-reference');
+      reference.href = '#' + annexId + number;
+      line.append(' ', reference);
+    }
+    narrative.append(line);
+  }
+  target.append(narrative);
+  const next = [...new Set([...nav.researchSummary.map(row => row.followUp), ...nav.gaps.map(row => row.nextStep)].filter(Boolean))];
+  if (next.length) {
+    const panel = box('Questions and gaps to resolve');
+    panel.classList.add('executive-checks');
+    panel.append(briefSectionIntro('Use these questions to decide what to check next. We flag gaps in the sources where more research is needed.'));
+    const checks = el('ul', undefined, 'brief-checks');
+    for (const item of next) checks.append(el('li', item));
+    panel.append(checks);
+    target.append(panel);
+  }
+  narrative.append(el('p', nav.limits, 'small executive-limits'));
+  if (nav.companyAssessment) target.append(companyPanel(nav.companyAssessment.profile, nav.companyAssessment));
+  const appendix = el('section', undefined, 'finding executive-annex');
+  appendix.append(el('h3', 'Annex · Official sources and quotations'),
+    briefSectionIntro('Match each number to a finding in the brief. The excerpts show the wording we used, and the links take you to the official publications.'));
+  for (const { number, source } of annex.values()) {
+    const entry = el('div', undefined, 'executive-annex-entry');
+    entry.id = annexId + number;
+    entry.append(el('h4', '[' + number + '] ' + source.sourceTitle));
+    const quote = source.quote;
+    let excerpt = quote;
+    if (quote?.length > 460) {
+      const end = [...quote.slice(0, 460).matchAll(/[.!?](?=\s|$)/g)].at(-1)?.index;
+      const cut = end && end > 160 ? end + 1 : quote.lastIndexOf(' ', 460);
+      excerpt = quote.slice(0, cut > 0 ? cut : 460) + ' […]';
+    }
+    cite([{ ...source, ...(excerpt ? { quote: excerpt } : {}) }], entry);
+    appendix.append(entry);
+  }
+  target.append(appendix);
+}
+
+function renderFullReport(brief, target, asOf, example) {
   if (!brief) return;
+  if (brief.navigation?.executiveBrief) {
+    renderExecutiveBrief(brief, target, asOf, example);
+    return;
+  }
   const findings = brief.navigation?.findings ?? brief.findings ?? brief.claims ?? [];
   const gaps = brief.navigation?.gaps ?? [];
   const suppliedOverview = brief.navigation?.overview ?? brief.overview;
   const overview = suppliedOverview?.startsWith('Start with the historical reading leads')
     ? 'The links below show which parts of the rules are worth checking.' : suppliedOverview;
   const details = el('details', undefined, 'brief-reasoning');
-  details.append(el('summary', 'Show the reasoning'));
+  details.append(el('summary', 'Explanation and sources'));
   const narrative = el('article', undefined, 'finding brief-narrative');
   const evidence = el('section', undefined, 'finding brief-evidence');
   evidence.append(el('h3', 'Relevant sources and sections'));
@@ -291,29 +576,36 @@ function renderBrief(brief, target = output, asOf) {
   const summary = brief.navigation?.researchSummary ?? [];
   const openingLead = brief.navigation?.openingLead;
   const { leads, followUp, takeaway } = renderLeads(
-    openingLead ? [openingLead, ...summary] : summary, findings, historical);
+    openingLead ? [openingLead, ...summary] : summary, findings);
   const intro = el('section', undefined, 'finding brief-tldr');
-  intro.append(el('h3', 'TL;DR'));
+  const product = !brief.navigation?.companyAssessment && briefSubject(brief);
+  intro.append(el('h3', 'At a glance'),
+    briefSectionIntro(product
+      ? `This brief gives business and technology leaders a starting point for checking the rules relevant to ${product}. The sections below explain what to check and show the sources behind it.`
+      : 'Start here for the short answer. The sections below explain what to check and show the sources behind it.'));
   const firstCitation = leads?.querySelector('a')?.textContent;
-  const headline = leads && historical && brief.navigation.mode === 'template' && !openingLead
+  const headline = brief.navigation?.companyAssessment?.mode === 'profile_only' || brief.navigation?.companyAssessment?.mode === 'screening'
+    ? brief.navigation.overview : leads && historical && brief.navigation.mode === 'template' && !openingLead
     ? 'Start with ' + firstCitation + '. Compare the activities it covers with what your system does and who it affects.'
     : takeaway ?? (leads
       ? 'Use the linked provisions to check whether the rules cover what your system does and who it affects.'
       : gaps[0]?.nextStep ?? brief.openIssues?.[0] ?? 'We did not find an official source that answers this question.');
-  const direction = leads
-    ? [
-        followUp ? 'One question could change the assessment. ' + followUp : '',
-        gaps.length || brief.openIssues?.length
-          ? 'Open the official provisions under What to check first and review the gaps under What to check next.'
-          : 'See What to check first for official links and the reasoning below for next steps.',
-      ].filter(Boolean).join(' ')
-    : '';
-  intro.append(el('p', direction ? headline + ' ' + direction : headline));
+  intro.append(el('p', headline, 'brief-headline'));
   target.append(intro);
   if (brief.navigation?.productContext) target.append(productPanel(brief.navigation.productContext));
+  if (brief.navigation?.companyAssessment) {
+    const company = brief.navigation.companyAssessment;
+    details.append(companyPanel(company.profile, company, findings));
+  }
   const understanding = brief.navigation?.scenarioUnderstanding;
-  if (understanding) target.append(el('p', understanding, 'brief-understanding'));
-  narrative.append(el('h3', 'Summary'));
+  if (understanding) {
+    const scope = box('What we looked at');
+    scope.append(briefSectionIntro('This is how we understood your question. Tell us if we missed a detail that could change the answer.'),
+      el('p', understanding, 'brief-understanding'));
+    details.append(scope);
+  }
+  narrative.append(el('h3', 'How the rules relate to your question'),
+    briefSectionIntro('Here we explain why the sources may matter for your situation. Use this explanation to decide what you need to look at more closely.'));
   if (asOf) narrative.append(el('p', 'Research date · ' + asOf, 'small brief-date'));
   if (summary.length) {
     for (const paragraph of summary) {
@@ -373,12 +665,15 @@ function renderBrief(brief, target = output, asOf) {
   if (historical && brief.navigation.limits) narrative.append(el('p', brief.navigation.limits, 'small'));
   if (leads) {
     target.append(leads);
-    if (historical) leads.append(el('p', 'These are starting points from the Source Index. Other rules or guidance may also apply.', 'small'));
+    if (historical) leads.append(el('p', 'These links show dated versions. Check which version applies to you.', 'small'));
   }
   details.append(narrative);
-  if (evidence.childElementCount > 1) details.append(evidence);
+  if (evidence.childElementCount > 1) {
+    evidence.firstElementChild.after(briefSectionIntro('These links point to the official sections behind the brief. Where we can show an excerpt, you can read the wording here too.'));
+    details.append(evidence);
+  }
   const next = el('ul', undefined, 'brief-checks');
-  const checks = new Set(findings.map(finding => finding.nextStep).filter(Boolean));
+  const checks = new Set([followUp, ...findings.map(finding => finding.nextStep)].filter(Boolean));
   for (const text of checks) next.append(el('li', text));
   for (const gap of gaps) {
     const item = el('li', gap.title ? gap.title + ' · ' + gap.nextStep : gap.nextStep);
@@ -396,19 +691,71 @@ function renderBrief(brief, target = output, asOf) {
   }
   if (next.childElementCount) {
     const section = box('What to check next');
-    section.append(next);
+    section.append(briefSectionIntro('Here are the facts to confirm and the questions still open. Start with the ones that could change what applies to you.'), next);
     (gaps.length || brief.openIssues?.length || !leads ? target : details).append(section);
   }
   if (brief.assumptions?.length) {
     const facts = el('details', undefined, 'brief-assumptions');
-    facts.append(el('summary', 'Facts and assumptions'));
+    facts.append(el('summary', 'Facts and assumptions'),
+      briefSectionIntro('These are the details and limits we used for this brief. If any change, the findings may need another look.'));
     const list = el('ul');
     for (const assumption of brief.assumptions) list.append(el('li', assumption));
     facts.append(list);
     details.append(facts);
   }
   target.append(details);
-  return followUp;
+}
+
+function renderChatReport(brief, target, asOf, status, example = false) {
+  const report = el('div');
+  renderFullReport(brief, report, asOf, example);
+  const executive = Boolean(brief.navigation?.executiveBrief);
+  const paragraphs = brief.navigation?.researchSummary ?? [];
+  const initialScreen = brief.navigation?.companyAssessment?.mode === 'screening' && !executive;
+  const summary = report.querySelector(executive ? '.executive-narrative' : '.brief-tldr').cloneNode(true);
+  if (executive) {
+    const intro = summary.querySelector('.brief-section-intro');
+    intro.textContent = intro.textContent.replace('The numbered references take you to the passages behind each finding.', 'The full report includes the official sources.');
+    for (const link of summary.querySelectorAll('.executive-reference')) link.remove();
+    summary.querySelector('.executive-limits')?.remove();
+  } else {
+    const intro = summary.querySelector('.brief-section-intro');
+    if (initialScreen) {
+      summary.querySelector('h3').textContent = 'Initial source screen';
+      intro.textContent = 'The full report includes the official sources and what was checked.';
+    } else {
+      intro.textContent = intro.textContent.replace(/The sections below[^.]*\./,
+        'The full report includes the official sources.');
+      if (paragraphs.length) {
+        summary.querySelector('h3').textContent = 'Executive brief';
+        summary.querySelector('.brief-headline').remove();
+        summary.append(...paragraphs.map(paragraph => el('p', paragraph.text)));
+      }
+    }
+  }
+  target.append(summary);
+
+  const actions = el('div', undefined, 'actions');
+  const feedback = el('p', '', 'small download-feedback');
+  feedback.setAttribute('role', 'status');
+  const label = example ? 'Download Example Report (PDF)'
+    : initialScreen ? 'Download Initial Source Screen (PDF)' : 'Download Full Report (PDF)';
+  const download = action(label, async () => {
+    download.disabled = true;
+    feedback.textContent = 'Preparing your PDF…';
+    try {
+      const { downloadBrief } = await import('./brief-pdf.js');
+      await downloadBrief(report, status, initialScreen);
+      feedback.textContent = 'Download started. Check your browser’s downloads.';
+    } catch {
+      feedback.textContent = 'The PDF could not be created. Select download to try again.';
+    } finally {
+      download.disabled = false;
+    }
+  }, 'primary');
+  actions.append(download);
+  target.append(actions, feedback);
+  return actions;
 }
 
 function setReplay(id) {
@@ -431,34 +778,23 @@ function renderReplay(replay) {
   byId('research-title').textContent = 'Research brief';
   byId('mode').textContent = replay.label;
   output.replaceChildren();
-  setStatus(replay.scenario.question);
-  output.append(el('p', 'European Union · As of ' + replay.scenario.asOf, 'small replay-date'));
-  renderBrief(replay.brief);
-  const history = el('details', undefined, 'run-history');
-  history.append(el('summary', 'How the Agent researched this'));
-  const timeline = el('ol', undefined, 'timeline');
-  for (const stage of replay.stages) {
-    const item = el('li', stage.label);
-    if (stage.type === 'clarification') {
-      item.append(el('div', stage.prompt, 'small'), el('div', 'Recorded answer · ' + roleNames[stage.recordedAnswer], 'small'));
-    }
-    timeline.append(item);
-  }
-  history.append(timeline);
-  output.append(history);
+  setStatus('Illustrative scenario');
+  const market = new Intl.DisplayNames('en-GB', { type: 'region' }).of(replay.scenario.jurisdiction);
+  output.append(el('p', market + ' · As of ' + replay.scenario.asOf, 'small replay-date'));
+  const actions = renderChatReport(replay.brief, output, replay.scenario.asOf, replay.brief.status, replay.scenario);
+  actions.append(action('New chat', newChat));
 }
 
 function sessionState(state) {
   signedIn = state.signedIn;
   liveEnabled = state.enabled;
   publicAccess = state.publicAccess === true;
+  testerAccess = state.testerAccess === true;
   expandedCorpus = state.expandedCorpus === true;
-  byId('market-context').hidden = !signedIn || !expandedCorpus;
-  byId('research-context').hidden = !signedIn;
-  byId('product-link').hidden = !signedIn || !expandedCorpus;
+  companyAssessment = state.companyAssessment === true;
   syncRetrieval();
-  byId('tester-access').hidden = !liveEnabled || publicAccess;
-  byId('sign-in').hidden = !liveEnabled || signedIn || publicAccess;
+  byId('tester-access').hidden = !liveEnabled || (publicAccess && !testerAccess);
+  byId('sign-in').hidden = !liveEnabled || (publicAccess ? !testerAccess : signedIn);
   byId('sign-out').hidden = !signedIn || publicAccess;
   byId('session-note').textContent = signedIn
     ? 'The Agent will ask if it needs more information.'
@@ -491,7 +827,7 @@ async function request(path, { method = 'GET', body, key, cache } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body) });
   if (!response.ok) {
     if (response.status === 401 && signedIn) {
-      sessionState({ enabled: liveEnabled, signedIn: false, publicAccess, expandedCorpus });
+      sessionState({ enabled: liveEnabled, signedIn: false, publicAccess, testerAccess, expandedCorpus });
     }
     const expired = publicAccess ? 'The research session has expired. Send a message to reconnect.'
       : 'The demo session has expired. Sign in again to reconnect.';
@@ -564,7 +900,7 @@ function syncRetrieval() {
   byId('reset-search').hidden = !lockedRetrieval || !byId('research').hidden || Boolean(lastRun());
   const note = byId('retrieval-note');
   const text = lockedRetrieval ? 'Search type is locked for this chat. Start a new chat to change it.'
-    : signedIn ? 'You can change the search type until you send your first message.' : '';
+    : '';
   if (note.textContent !== text) note.textContent = text;
 }
 
@@ -573,15 +909,12 @@ function resetConversation() {
   lastRun(null);
   researchQuestions = chatQuestionCount(0);
   lastScenario = undefined;
-  followUpDraft = undefined;
   pendingQuestion = undefined;
   selectedScope = undefined;
   form.reset();
   lockedRetrieval = undefined;
   savedRetrieval(null);
-  byId('research-context').open = false;
   byId('recorded-examples').open = false;
-  byId('product-link').open = false;
   markSuggestion();
   for (const id of ['conversation-turns', 'conversation-history', 'result']) byId(id).replaceChildren();
   setStatus('');
@@ -645,12 +978,19 @@ function scenarioFromForm() {
     retrieval_mode: lockedRetrieval ?? form.elements.retrieval_mode.value };
   if (expandedCorpus) {
     scenario.corpus = 'expanded';
-    const pasted = [...scenario.question.matchAll(/https?:\/\/[^\s<>]+/gi)];
-    const formAddress = byId('product-url').value.trim();
-    if (pasted.length > 1 || (pasted.length === 1 && formAddress)) {
-      throw new Error('Add one product link per question.');
+    const homepage = /^https:\/\/[^/\s]+(?:\/(?:[a-z]{2}(?:-[a-z]{2})?\/?)?)?$/i;
+    const company = homepage.test(scenario.question) ||
+      /\b(?:company assessment|company website|assess .{1,75} (?:company|business)|assess (?:our|my|this) (?:company|business))\b/i.test(scenario.question);
+    if (company && !companyAssessment) {
+      if (testerAccess) byId('tester-access').open = true;
+      throw new Error('Sign in as an approved tester to research a company website.');
     }
-    const address = formAddress || pasted[0]?.[0];
+    if (company) {
+      scenario.company_assessment = true;
+    }
+    const pasted = [...scenario.question.matchAll(/https?:\/\/[^\s<>]+/gi)];
+    if (pasted.length > 1) throw new Error('Include one website in your message.');
+    const address = pasted[0]?.[0].replace(/[.,;!?]+$/, '');
     if (address) {
       let url;
       try { url = new URL(address); } catch { throw new Error('Enter a public HTTPS product link.'); }
@@ -658,34 +998,18 @@ function scenarioFromForm() {
         throw new Error('Enter a public HTTPS product link without a sign-in or query string.');
       }
       url.hash = '';
-      scenario.product_url = url.href;
-      if (pasted.length) scenario.question = scenario.question.replace(pasted[0][0], '').trim();
-      scenario.question ||= 'What AI regulations or guidance should I check for this product?';
-    }
-    const markets = byId('markets').value.trim();
-    if (markets) {
-      const codes = marketCodes(markets);
-      if (!codes) {
-        throw new Error('Use up to three supported jurisdiction codes, separated by commas.');
-      }
-      scenario.jurisdictions = codes;
+      scenario[company ? 'company_url' : 'product_url'] = url.href;
+      if (pasted.length) scenario.question = scenario.question.replace(address, '').trim();
+      scenario.question ||= company ? 'What AI regulations should we check for this company?'
+        : 'What AI regulations or guidance should I check for this product?';
     }
   } else {
     scenario.jurisdiction = 'EU';
   }
-  const facts = {};
-  const bytes = text => new TextEncoder().encode(text).length;
-  if (bytes(scenario.question) > 600) throw new Error('Shorten the research question.');
-  if (byId('role').value) scenario.organisation_role = byId('role').value;
+  if (new TextEncoder().encode(scenario.question).length > 600) throw new Error('Shorten the research question.');
   const dates = [...new Set(scenario.question.match(isoDate) ?? [])];
-  const date = byId('as-of').value || (dates.length === 1 ? dates[0] : hasDate(scenario.question) ? '' : today());
+  const date = dates.length === 1 ? dates[0] : hasDate(scenario.question) ? '' : today();
   if (validDate(date)) scenario.as_of = date;
-  for (const [field, key] of [['purpose', 'system_purpose'], ['people', 'affected_people'], ['location', 'operation_location']]) {
-    const value = byId(field).value.trim();
-    if (bytes(value) > 400) throw new Error('Shorten the scenario fact about ' + field + '.');
-    if (value) facts[key] = value;
-  }
-  if (Object.keys(facts).length) scenario.facts = facts;
   return scenario;
 }
 
@@ -708,7 +1032,9 @@ function archiveConversation() {
   if (!turns.childElementCount && !active?.result?.brief) return;
   const previous = el('div', undefined, 'conversation-previous');
   previous.append(...turns.children);
-  renderBrief(active?.result?.brief, previous, active?.result?.scenarioContext?.requestedAsOf);
+  if (active?.result?.brief) {
+    renderChatReport(active.result.brief, previous, active.result.scenarioContext?.requestedAsOf, active.status);
+  }
   byId('conversation-history').append(previous);
 }
 
@@ -719,12 +1045,13 @@ function researchBusy() {
 
 function syncComposer() {
   syncRetrieval();
+  const companyReview = active?.status === 'awaiting_clarification' && active.result?.clarification?.field === 'company_scope';
   const answering = pendingQuestion || active?.status === 'awaiting_clarification';
   const capped = !answering && conversationLimitReached();
   const busy = researchBusy();
   const field = byId('question');
-  field.placeholder = answering ? 'Type your reply…' : capped ? 'Start a new chat to keep going' : lastScenario ? 'Ask a follow-up question…'
-    : scenarioPlaceholder;
+  field.placeholder = companyReview ? 'Tell me where and how you use the AI…' : answering ? 'Type your reply…' : capped ? 'Start a new chat to keep going' : lastScenario ? 'Ask a follow-up question…'
+    : companyAssessment ? 'Ask about AI rules or paste a company website…' : scenarioPlaceholder;
   field.labels[0].textContent = answering ? 'Your reply' : 'Your regulatory question';
   byId('preview').textContent = answering ? 'Reply' : 'Send';
   // Retry an interrupted start with its original key, or explicitly start over.
@@ -796,7 +1123,22 @@ function renderRun(run) {
     setStatus(run.error || (run.result?.evidenceSource === 'fixtures' &&
       (run.status === 'completed' || run.status === 'partial')
       ? 'Fixture run finished using test evidence.'
-      : outcomes[run.status] ?? 'Research status unavailable.'));
+      : run.result?.brief?.navigation?.mode === 'template' && run.result?.brief?.navigation?.companyAssessment
+        ? 'Official source screening ready.' : outcomes[run.status] ?? 'Research status unavailable.'));
+  }
+  if (run.result?.reportIssue) {
+    const messages = {
+      model_request_limit: 'The AI research limit has been reached for this period. No executive brief was generated. Try again later.',
+      model_monthly_limit: 'The AI research budget for this month has been reached. No executive brief was generated.',
+      model_budget_limit: 'The AI research spending limit has been reached. No executive brief was generated.',
+      model_unavailable: 'The AI service is temporarily unavailable. No executive brief was generated. Try again later.',
+      model_output_rejected: 'The AI response did not pass the evidence checks. No executive brief was generated.',
+      evidence_unavailable: 'There was not enough verified evidence to prepare an executive brief. Try a more specific use case or market.',
+    };
+    setStatus(messages[run.result.reportIssue] ?? 'No executive brief was generated.');
+    output.append(action('New chat', newChat));
+    syncComposer();
+    return;
   }
   if (run.note) output.append(el('p', run.note));
   const timeline = el('ol', undefined, 'timeline');
@@ -805,11 +1147,9 @@ function renderRun(run) {
   }
   const history = el('details', undefined, 'run-history');
   history.append(el('summary', 'Research steps'), timeline);
-  let followUp;
-  if (run.result?.brief && !inProgress.has(run.status)) {
-    const requested = run.result.scenarioContext?.retrievalMode;
-    const fallbackMarkets = run.result.research?.questions?.filter(question =>
-      requested === 'hybrid' && question.actualRetrievalMode === 'lexical');
+  const finishedBrief = ['completed', 'partial'].includes(run.status) ? run.result?.brief : null;
+  let actions = el('div', undefined, 'actions');
+  if (finishedBrief) {
     const events = run.result.events ?? [...run.events.values()];
     const noticeType = ['model_monthly_limit', 'model_budget_limit', 'model_request_limit']
       .find(type => events.includes(type));
@@ -818,18 +1158,18 @@ function renderRun(run) {
       notice.setAttribute('role', 'status');
       output.append(notice);
     }
-    followUp = renderBrief(run.result.brief, output, run.result.scenarioContext?.requestedAsOf);
-    if (requested === 'lexical' && run.result.brief.navigation?.gaps?.some(
-      gap => gap.reason === 'insufficient_coverage')) {
-      output.append(el('p', 'If the source uses different words or another language, start a new chat and try Hybrid search.', 'small'));
-    }
-    if (fallbackMarkets?.length) {
-      output.querySelector('.brief-reasoning')?.append(el('p', 'We searched by keyword for ' +
-        [...new Set(fallbackMarkets.map(question => question.jurisdiction))].join(', ') + '.', 'small'));
-    }
+    actions = renderChatReport(finishedBrief, output, run.result.scenarioContext?.requestedAsOf, run.status);
   }
-  const actions = el('div', undefined, 'actions');
-  if (run.result?.clarification?.field === 'product_context' && run.status === 'awaiting_clarification') {
+  if (run.result?.clarification?.field === 'company_scope' && run.status === 'awaiting_clarification') {
+    const panel = companyReviewPanel(run, run.result.clarification.companyProfile);
+    output.append(panel);
+    if (!run.companyReviewShown) {
+      run.companyReviewShown = true;
+      const heading = panel.querySelector('h3');
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  } else if (run.result?.clarification?.field === 'product_context' && run.status === 'awaiting_clarification') {
     const context = run.result.clarification.productContext;
     const panel = productPanel(context, true);
     const choices = el('div', undefined, 'actions');
@@ -847,7 +1187,7 @@ function renderRun(run) {
       run.productReviewShown = true;
       const heading = panel.querySelector('h3');
       heading.tabIndex = -1;
-      heading.focus();
+      heading.focus({ preventScroll: true });
     }
   } else if (run.result?.clarification && run.status === 'awaiting_clarification') {
     const prompt = run.result.clarification.prompt;
@@ -875,51 +1215,10 @@ function renderRun(run) {
     actions.append(cancel);
   }
   if (run.retry) actions.append(retryButton(run.retry, run.retryAt));
-  if (run.status === 'completed' || run.status === 'partial') {
-    if (followUp && !conversationLimitReached()) actions.append(action(followUp, () => {
-      followUpDraft = followUp;
-      byId('question').value = followUp;
-      byId('question').focus();
-    }));
-    const brief = run.result?.brief;
-    if (brief && (run.status === 'completed' || brief.navigation?.productContext?.status === 'confirmed' ||
-        output.querySelector('.brief-evidence .source a'))) {
-      const download = action('Download Full Report', async () => {
-        download.disabled = true;
-        const feedback = byId('download-status');
-        try {
-          const { downloadBrief } = await import('./brief-pdf.js');
-          await downloadBrief(output, run.status, () => active === run && download.isConnected);
-        } catch {
-          if (download.isConnected) feedback.textContent = 'The PDF could not be created. Try again.';
-        } finally {
-          download.disabled = false;
-        }
-      });
-      actions.append(download);
-    }
-    const variation = action('Try a variation', () => {
-      const scope = run.result?.scenarioContext;
-      const facts = run.result?.brief?.scenarioFacts ?? run.scenario?.facts;
-      byId('question').value = scope?.question ?? run.scenario?.question ?? '';
-      byId('as-of').value = scope?.requestedAsOf ?? run.scenario?.as_of ?? '';
-      byId('role').value = run.result?.brief?.applicability?.organisationRole ?? run.scenario?.organisation_role ?? '';
-      byId('purpose').value = facts?.system_purpose ?? '';
-      byId('people').value = facts?.affected_people ?? '';
-      byId('location').value = facts?.operation_location ?? '';
-      byId('markets').value = scope?.jurisdictions?.join(', ') ?? '';
-      byId('question').focus();
-    });
-    if (!conversationLimitReached()) (followUp ? output.querySelector('.brief-reasoning') ?? actions : actions).append(variation);
-  }
   if (['completed', 'partial', 'cancelled', 'unavailable'].includes(run.status) ||
       (run.error && !run.submitting)) actions.append(action('New chat', newChat));
-  if (actions.children.length) output.append(actions);
-  const feedback = el('p', '', 'small');
-  feedback.id = 'download-status';
-  feedback.setAttribute('role', 'status');
-  output.append(feedback);
-  if (timeline.children.length) (output.querySelector('.brief-reasoning') ?? output).append(history);
+  if (actions.children.length && !actions.parentElement) output.append(actions);
+  if (!finishedBrief && timeline.children.length) output.append(history);
   syncComposer();
   if (previous) {
     [...output.querySelectorAll('[data-action]')].find(item => item.dataset.action === previous && !item.disabled)?.focus();
@@ -957,9 +1256,13 @@ function acceptResult(run, result) {
     ['completed', 'partial'].includes(run.status) &&
     (form.contains(document.activeElement) || output.contains(document.activeElement));
   renderRun(run);
+  if (result.readyToAdvance && !run.submitting) {
+    submitMutation(run, 'advance', { revision: result.revision }, run.id + '-advance-' + result.revision);
+    return;
+  }
   if (showSummary) {
     run.presentedBrief = true;
-    const heading = output.querySelector('.brief-tldr h3');
+    const heading = output.querySelector('.executive-narrative h3, .brief-tldr h3');
     if (heading) {
       heading.tabIndex = -1;
       heading.focus();
@@ -984,7 +1287,9 @@ async function pollRun(run) {
     run.status = progress.status;
     run.error = '';
     readEvents(run, progress.events);
-    if (inProgress.has(run.status)) {
+    if (progress.readyToAdvance && !run.submitting) {
+      acceptResult(run, await request('/api/runs/' + run.id));
+    } else if (inProgress.has(run.status)) {
       renderRun(run);
       schedule(run);
     } else {
@@ -1046,8 +1351,7 @@ async function startRun(run) {
   }
 }
 
-function submitMutation(run, change, body) {
-  const key = crypto.randomUUID();
+function submitMutation(run, change, body, key = crypto.randomUUID()) {
   async function send() {
     if (active !== run) return;
     run.submitting = true;
@@ -1119,7 +1423,7 @@ async function reviewScenario(scenario, previous, topic) {
       if (new TextEncoder().encode(contextual.question).length <= 600) {
         const markets = preview.scope?.jurisdictions?.length ? preview.scope.jurisdictions : previous.jurisdictions;
         if (scenario.corpus === 'expanded' && markets?.length) contextual.jurisdictions = markets;
-        if (!byId('as-of').value && !hasDate(followUp) && validDate(previous.asOf)) contextual.as_of = previous.asOf;
+        if (!hasDate(followUp) && validDate(previous.asOf)) contextual.as_of = previous.asOf;
         await reviewScenario(contextual, undefined, previous.question);
         return;
       }
@@ -1161,7 +1465,19 @@ function answerRole(run, role, label) {
 async function answerScope(reply) {
   const { code, scenario, topic } = pendingQuestion;
   const next = { ...scenario };
-  if (code === 'date_required') {
+  if (code === 'company_url') {
+    if (!/^skip$/i.test(reply)) {
+      try {
+        const url = new URL(reply);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+            url.search || url.hash || !url.hostname.includes('.')) throw new Error();
+        next.company_url = url.href;
+      } catch {
+        setStatus('Enter a public HTTPS company website, or reply “skip”.');
+        return;
+      }
+    }
+  } else if (code === 'date_required') {
     const date = reply.toLowerCase() === 'today' ? today() : reply;
     if (!validDate(date)) {
       setStatus('Use a date like 2026-07-27, or reply “today”.');
@@ -1207,14 +1523,18 @@ async function sendMessage() {
     return;
   }
   if (researchBusy()) return;
-  const reply = byId('question').value.trim().replace(/\s+/g, ' ');
-  if (!reply && (!expandedCorpus || !byId('product-url').value.trim()
-      || pendingQuestion || active?.status === 'awaiting_clarification')) return;
+  const rawReply = byId('question').value.trim();
+  const reply = rawReply.replace(/\s+/g, ' ');
+  if (!reply) return;
   if (pendingQuestion) {
     await answerScope(reply);
     return;
   }
   if (active?.status === 'awaiting_clarification') {
+    if (active.result?.clarification?.field === 'company_scope') {
+      answerCompany(active, rawReply);
+      return;
+    }
     if (active.result?.clarification?.field === 'product_context') {
       if (reply.length > 240) {
         setStatus('Describe what the product does in 240 characters or fewer.');
@@ -1240,17 +1560,22 @@ async function sendMessage() {
     if (!lockedRetrieval) lockRetrieval(scenario.retrieval_mode);
     const refersBack = /\b(?:that|those|these|it|they|them|this (?:rule|law|requirement|obligation))\b|^what about\b/i
       .test(scenario.question);
-    const previous = refersBack || scenario.question === followUpDraft ? lastScenario : undefined;
-    followUpDraft = undefined;
+    const previous = refersBack ? lastScenario : undefined;
     archiveConversation();
     clearActive();
     lastRun(null);
-    addTurn(scenario.question);
+    addTurn(rawReply);
     byId('question').value = '';
-    byId('product-url').value = '';
-    byId('product-link').open = false;
+    if (scenario.company_assessment && !scenario.company_url) {
+      showLive();
+      setStatus('');
+      pendingQuestion = { code: 'company_url', scenario, topic: previous?.question };
+      addTurn('What is the company website? Enter a public HTTPS address, or reply “skip” to describe the company yourself.', 'agent');
+      syncComposer();
+      byId('question').focus();
+      return;
+    }
     const review = reviewScenario(scenario, previous);
-    byId('conversation-turns').lastElementChild?.scrollIntoView({ block: 'nearest' });
     await review;
   } catch (error) {
     showLive();
@@ -1259,12 +1584,9 @@ async function sendMessage() {
 }
 
 byId('reset-search').addEventListener('click', newChat);
-byId('product-url').addEventListener('invalid', () => {
-  byId('product-link').open = true;
-});
 form.addEventListener('submit', event => {
   event.preventDefault();
-  if (byId('question').value.trim() || byId('product-url').value.trim()) void sendMessage();
+  if (byId('question').value.trim()) void sendMessage();
   else byId('question').focus();
 });
 byId('question').addEventListener('keydown', event => {
@@ -1286,12 +1608,18 @@ for (const button of document.querySelectorAll('[data-question]')) {
 }
 byId('sign-in').addEventListener('submit', async event => {
   event.preventDefault();
-  if (publicAccess) return;
+  if (publicAccess && !testerAccess) return;
+  const wasPublic = publicAccess;
+  const draft = byId('question').value;
   const field = byId('demo-pass');
   const pass = field.value;
   field.value = '';
   try {
     sessionState(await request('/api/demo-session', { method: 'POST', body: { pass } }));
+    if (wasPublic) {
+      resetConversation();
+      byId('question').value = draft;
+    }
     byId('access-status').textContent = 'Tester session active.';
     byId('question').focus();
     reconnect();

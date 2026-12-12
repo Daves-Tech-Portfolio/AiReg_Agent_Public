@@ -210,9 +210,19 @@ class ResearchPart(TypedDict):
     question: str
     namedInstrument: NotRequired[str]
     readingCheck: NotRequired[str]
+    companyQuestion: NotRequired[str]
+    companyMarket: NotRequired[str]
 
 
 READING_CHECKS = {
+    "general_purpose_model": {
+        "query": "EU AI Act Article 53 obligations for providers of general-purpose AI models",
+        "sources": ("eu-ai-act-02024r1689-20260727-en", "eu-ai-act-32024r1689-oj-en"),
+        "provision": "art_53",
+        "title": "Supplying general-purpose AI models",
+        "lead": ("If the company supplies a general-purpose AI model on the EU market, check the duties "
+                 "for technical documentation, information for other developers and copyright policy."),
+    },
     "recruitment": {
         "query": "EU AI Act Annex III recruitment and selection of people, analysing and filtering job applications",
         "sources": ("eu-ai-act-02024r1689-20260727-en", "eu-ai-act-32024r1689-oj-en"),
@@ -242,10 +252,27 @@ READING_CHECKS = {
         "sources": ("uk-fsma-s19-20261210",),
         "provision": "sec_19",
         "title": "Financial services authorisation",
-        "lead": ("Start with what the app does. A spending tracker, an app that recommends financial products and a "
-                 "service that arranges them raise different questions. Use FSMA section 19 to check the authorisation "
-                 "boundary if the app carries on a regulated activity."),
+        "lead": ("Start with what the app does. Does it track spending, recommend financial products, or help users buy them? "
+                 "If it recommends or arranges products, check whether that activity needs authorisation."),
         "followUp": "Does the app only track spending, or does it also recommend products, arrange them or make decisions about customers?",
+    },
+    "insurance_automated_decisions": {
+        "query": "Data Use and Access Act 2025 Section 80 significant automated decisions and safeguards",
+        "sources": ("uk-duaa-2025-enacted",),
+        "provision": "sec_80",
+        "title": "Human review of customer decisions",
+        "lead": ("If AI can affect who gets a quote, the terms they receive or how a claim is handled, "
+                 "check whether a person can review and change the outcome. The automated-decision safeguards "
+                 "are worth checking where significant decisions are made without meaningful human involvement."),
+        "followUp": "Does AI influence quotes, eligibility or claims, and who can change the outcome?",
+    },
+    "insurance_sensitive_data": {
+        "query": "Data Protection Act 2018 Section 10 special categories of personal data health data",
+        "sources": ("uk-dpa-2018-enacted",),
+        "provision": "sec_10",
+        "title": "Health and other sensitive customer data",
+        "lead": ("If the workflow uses health information or other special-category data, check what data the AI "
+                 "actually sees and which conditions permit its use."),
     },
     "finance_automated_decisions": {
         "query": "Data Use and Access Act Section 80 significant automated decisions about customers",

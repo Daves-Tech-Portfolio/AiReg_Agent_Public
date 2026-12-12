@@ -499,8 +499,8 @@ class ExpandedRunTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["status"], "completed")
         brief = result["brief"]["navigation"]
-        self.assertIn("spending tracker", brief["openingLead"]["lead"])
-        self.assertIn("regulated activity", brief["openingLead"]["lead"])
+        self.assertIn("track spending", brief["openingLead"]["lead"])
+        self.assertIn("needs authorisation", brief["openingLead"]["lead"])
         self.assertIn("only track spending", brief["openingLead"]["followUp"])
         self.assertEqual(brief["openingLead"]["sources"][0]["url"], fsma["url"])
         self.assertIn("significant decisions", brief["findings"][1]["lead"])
