@@ -1045,12 +1045,16 @@ function addTurn(text, sender = 'user') {
   byId('conversation-turns').append(turn);
 }
 
+function sourceCheckUnavailable(brief) {
+  return brief?.stopReason === 'evidence_unavailable' && !brief.findings?.length;
+}
+
 function archiveConversation() {
   const turns = byId('conversation-turns');
   if (!turns.childElementCount && !active?.result?.brief) return;
   const previous = el('div', undefined, 'conversation-previous');
   previous.append(...turns.children);
-  if (active?.result?.brief && !active.result.reportIssue) {
+  if (active?.result?.brief && !active.result.reportIssue && !sourceCheckUnavailable(active.result.brief)) {
     renderChatReport(active.result.brief, previous, active.result.scenarioContext?.requestedAsOf, active.status);
   }
   byId('conversation-history').append(previous);
@@ -1158,6 +1162,22 @@ function renderRun(run) {
     setStatus(messages[run.result.reportIssue] ?? 'The Agent couldn’t finish the executive brief. Try again with a more specific question.');
     output.append(action('New chat', newChat));
     appendExampleAction(output);
+    syncComposer();
+    return;
+  }
+  if (['completed', 'partial'].includes(run.status) && sourceCheckUnavailable(run.result?.brief)) {
+    setStatus('The Agent couldn’t check the official sources for this question. Try again shortly.');
+    const actions = el('div', undefined, 'actions');
+    if (run.scenario && !conversationLimitReached()) {
+      actions.append(action('Retry research', () => {
+        clearActive();
+        lastRun(null);
+        void reviewScenario(run.scenario, undefined, run.topic);
+      }));
+    }
+    actions.append(action('New chat', newChat));
+    appendExampleAction(actions);
+    output.append(actions);
     syncComposer();
     return;
   }
